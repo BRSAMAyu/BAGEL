@@ -1,0 +1,35 @@
+from bagel.models.gateway import (
+    COUNTERFACTUAL_PRIMING_TEMPLATE,
+    PRICING_TABLE,
+    ROLE_CONTEXT_RULES,
+    ROLE_DEFAULT_PROMPTS,
+    ChatCompletion,
+    ChatMessage,
+    MiniMaxProvider,
+    MockProvider,
+    ModelGateway,
+    ModelResponse,
+    PromptRegistry,
+    RunCostLedger,
+    calculate_cost,
+    extract_json_object,
+)
+from bagel.models.prompts import PromptRegistry as _PromptRegistryLegacy, prompt_registry_snapshot
+
+__all__ = [
+    "COUNTERFACTUAL_PRIMING_TEMPLATE",
+    "PRICING_TABLE",
+    "ROLE_CONTEXT_RULES",
+    "ROLE_DEFAULT_PROMPTS",
+    "ChatCompletion",
+    "ChatMessage",
+    "MiniMaxProvider",
+    "MockProvider",
+    "ModelGateway",
+    "ModelResponse",
+    "PromptRegistry",
+    "RunCostLedger",
+    "calculate_cost",
+    "extract_json_object",
+    "prompt_registry_snapshot",
+]

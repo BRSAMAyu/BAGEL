@@ -1,0 +1,25 @@
+diff --git a/bagel_target.py b/bagel_target.py
+index da94f88..bcf0ab5 100644
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -1,2 +1,12 @@
+ def add_broadcast(a, b):
+-    return [x + y for x, y in zip(a, b)]
++    """Elementwise addition with minimal Python-list broadcasting.
++
++    Supports equal lengths and singleton expansion on either side.
++    """
++    if len(a) == len(b):
++        return [x + y for x, y in zip(a, b)]
++    if len(a) == 1:
++        return [a[0] + y for y in b]
++    if len(b) == 1:
++        return [x + b[0] for x in a]
++    raise ValueError(f"cannot broadcast lengths {len(a)} and {len(b)}")
+diff --git a/runs/run_9ce9530fc125/shadow_wt_a_5fcafb6e2f93_wt_46994bfe667e b/runs/run_9ce9530fc125/shadow_wt_a_5fcafb6e2f93_wt_46994bfe667e
+new file mode 160000
+index 0000000..63b6f05
+--- /dev/null
++++ b/runs/run_9ce9530fc125/shadow_wt_a_5fcafb6e2f93_wt_46994bfe667e
+@@ -0,0 +1 @@
++Subproject commit 63b6f05ef1477a36053e2927e0f6bc4b6c25df6e

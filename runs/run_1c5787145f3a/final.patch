@@ -1,0 +1,14 @@
+diff --git a/bagel_target.py b/bagel_target.py
+index da94f88..aa39a7b 100644
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -1,2 +1,8 @@
+ def add_broadcast(a, b):
+-    return [x + y for x, y in zip(a, b)]
++    len_a, len_b = len(a), len(b)
++    if len_a == 1 and len_b > 1:
++        return [a[0] + y for y in b]
++    elif len_b == 1 and len_a > 1:
++        return [x + b[0] for x in a]
++    else:
++        return [x + y for x, y in zip(a, b)]

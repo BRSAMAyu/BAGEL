@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# BAGEL runtime artifacts
+runs/*/workspace/
+runs/*/logs/
+runs/*/sandbox_logs/
+runs/*/*.sqlite
+runs/*/graph_snapshots/
+runs/*/shadow_graphs/
+runs/*/prompts/
+runs/*/model_outputs/
+runs/*/probe_logs/
+runs/*/artifacts/
+runs/*/__pycache__/
+
+# Shadow worktrees
+shadow_worktrees/
+
+# Isolated cache dirs
+.pycache_isolated/
+.pytest_cache_isolated/
+.pip_cache_isolated/
+.cache_isolated/
+
+# Environment files (may contain API keys)
+.env

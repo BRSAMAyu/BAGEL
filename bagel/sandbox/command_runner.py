@@ -1,0 +1,519 @@
+from __future__ import annotations
+
+import hashlib
+import os
+import platform
+import re
+import resource as _resource_mod
+import shlex
+import subprocess
+import time
+from pathlib import Path
+from typing import Literal
+
+from bagel.schemas.base import StrictBaseModel, new_id
+from bagel.schemas.feedback import FeedbackNode
+
+# ---------------------------------------------------------------------------
+# Network-isolation environment variables
+# ---------------------------------------------------------------------------
+
+NETWORK_BLOCKED_ENV: dict[str, str] = {
+    "http_proxy": "127.0.0.1:1",
+    "https_proxy": "127.0.0.1:1",
+    "HTTP_PROXY": "127.0.0.1:1",
+    "HTTPS_PROXY": "127.0.0.1:1",
+    "NO_PROXY": "",
+    "no_proxy": "",
+}
+
+# ---------------------------------------------------------------------------
+# Signal quality labels
+# ---------------------------------------------------------------------------
+
+SignalQuality = Literal[
+    "valid_signal",
+    "noisy_signal",
+    "environment_error",
+    "insufficient_signal",
+]
+
+# Regex patterns for signal quality classification
+_ASSERTION_PATTERNS = re.compile(
+    r"AssertionError|Assertion failed|assert\s+\w+",
+    re.IGNORECASE,
+)
+_SYNTAX_ERROR_PATTERNS = re.compile(
+    r"SyntaxError|IndentationError|TabError",
+)
+_IMPORT_ERROR_PATTERNS = re.compile(
+    r"ImportError|ModuleNotFoundError|dependency|No module named",
+    re.IGNORECASE,
+)
+_SETUP_ERROR_PATTERNS = re.compile(
+    r"error:\s*setup|error:\s*install|pip install|could not find|not found",
+    re.IGNORECASE,
+)
+_FLAKY_PATTERNS = re.compile(
+    r"resource temporarily unavailable|connection refused|connection reset|"
+    r"random seed|flaky|race condition|deadlock|EADDRINUSE|ECONNREFUSED|"
+    r"timeout.*retry|retry.*timeout",
+    re.IGNORECASE,
+)
+
+# ---------------------------------------------------------------------------
+# Environment hash filenames
+# ---------------------------------------------------------------------------
+
+_ENV_HASH_FILENAMES = (
+    "requirements.txt",
+    "requirements-dev.txt",
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "Pipfile",
+    "Pipfile.lock",
+    "poetry.lock",
+    "uv.lock",
+    "tox.ini",
+    ".python-version",
+)
+
+
+class CommandResult(StrictBaseModel):
+    """Result of a sandboxed command execution."""
+
+    command: str
+    cwd: str
+    exit_code: int
+    stdout: str
+    stderr: str
+    duration_ms: int
+    timed_out: bool = False
+    log_path: str | None = None
+    environment_hash: str | None = None
+    artifact_snapshot: str | None = None
+
+
+class ResourceLimits(StrictBaseModel):
+    """Optional CPU / memory resource limits for sandboxed commands."""
+
+    cpu_seconds: int = 120
+    memory_mb: int = 2048
+
+
+class LocalSandbox:
+    """Local sandbox with command validation, resource limits, and isolation."""
+
+    # Destructive command blocklist -- always enforced.
+    blocked_tokens: frozenset[str] = frozenset(
+        {"rm", "shutdown", "reboot", "mkfs", "dd", "curl", "wget", "ssh", "scp"}
+    )
+
+    # Default allowed executables (used in blocklist mode and as baseline).
+    allowed_executables: frozenset[str] = frozenset(
+        {"python", "python3", "pytest", "git", "uv", "bash", "sh", "docker"}
+    )
+
+    def __init__(
+        self,
+        *,
+        whitelist_mode: bool = False,
+        command_whitelist: set[str] | None = None,
+    ) -> None:
+        """Initialise the sandbox.
+
+        Parameters
+        ----------
+        whitelist_mode:
+            When *True*, only commands whose executable appears in
+            *command_whitelist* are allowed.  When *False* (the default) the
+            blocklist is used to reject commands containing *blocked_tokens* and
+            the executable must still be in *allowed_executables*.
+        command_whitelist:
+            Explicit set of allowed executables for whitelist mode.  If not
+            provided when *whitelist_mode* is *True*, falls back to
+            *allowed_executables*.
+        """
+        self.whitelist_mode = whitelist_mode
+        self.command_whitelist = frozenset(
+            command_whitelist if command_whitelist is not None else self.allowed_executables
+        )
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def run_command(
+        self,
+        command: str,
+        cwd: Path,
+        timeout: int,
+        logs_dir: Path | None = None,
+        *,
+        env_overrides: dict[str, str] | None = None,
+        network_enabled: bool = False,
+        resource_limits: ResourceLimits | None = None,
+    ) -> CommandResult:
+        """Execute *command* inside the sandbox.
+
+        Parameters
+        ----------
+        command:
+            Shell command string.
+        cwd:
+            Working directory for execution.
+        timeout:
+            Wall-clock timeout in seconds.
+        logs_dir:
+            Optional directory for log persistence.
+        env_overrides:
+            Extra environment variables merged on top of the isolated env.
+        network_enabled:
+            When *False* (default) network-blocking env vars are injected.
+        resource_limits:
+            Optional CPU / memory limits (POSIX only, skipped on Darwin).
+        """
+        self._validate_command(command)
+
+        started = time.time()
+        env = self._isolated_env(cwd, network=network_enabled)
+        env.setdefault("PYTHONPATH", str(cwd))
+        if env_overrides:
+            env.update(env_overrides)
+
+        env_hash = self.compute_env_hash(cwd)
+
+        preexec = self._set_resource_limits(
+            resource_limits.cpu_seconds,
+            resource_limits.memory_mb,
+        ) if resource_limits and hasattr(os, "fork") and platform.system() != "Darwin" else None
+
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=cwd,
+                shell=True,
+                text=True,
+                capture_output=True,
+                timeout=timeout,
+                env=env,
+                preexec_fn=preexec,
+            )
+            timed_out = False
+            exit_code = completed.returncode
+            stdout = completed.stdout
+            stderr = completed.stderr
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            exit_code = 124
+            stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else (exc.stdout.decode("utf-8", errors="replace") if exc.stdout else "")
+            stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ((exc.stderr.decode("utf-8", errors="replace") if exc.stderr else "") or "command timed out")
+
+        duration_ms = int((time.time() - started) * 1000)
+        artifact_snapshot = self._snapshot_artifacts(cwd, logs_dir) if logs_dir else None
+
+        result = CommandResult(
+            command=command,
+            cwd=str(cwd),
+            exit_code=exit_code,
+            stdout=stdout,
+            stderr=stderr,
+            duration_ms=duration_ms,
+            timed_out=timed_out,
+            environment_hash=env_hash,
+            artifact_snapshot=artifact_snapshot,
+        )
+
+        if logs_dir:
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            log_path = logs_dir / f"{new_id('cmd')}.log"
+            log_path.write_text(
+                f"$ {command}\n\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
+                encoding="utf-8",
+            )
+            result = result.model_copy(update={"log_path": str(log_path)})
+
+        return result
+
+    def apply_patch(
+        self,
+        patch: str,
+        workspace: Path,
+        logs_dir: Path | None = None,
+    ) -> CommandResult:
+        """Apply a unified diff patch to *workspace*."""
+        self._validate_patch(patch)
+        patch_file = (logs_dir or workspace) / f"{new_id('patch')}.diff"
+        patch_file.parent.mkdir(parents=True, exist_ok=True)
+        patch_file.write_text(patch, encoding="utf-8")
+        return self.run_command(
+            f"git apply --whitespace=nowarn {shlex.quote(str(patch_file.resolve()))}",
+            workspace,
+            timeout=30,
+            logs_dir=logs_dir,
+        )
+
+    def run_tests(
+        self,
+        test_command: str,
+        workspace: Path,
+        logs_dir: Path,
+        related_actions: list[str] | None = None,
+        timeout: int = 60,
+        *,
+        network_enabled: bool = False,
+        resource_limits: ResourceLimits | None = None,
+    ) -> FeedbackNode:
+        """Run *test_command* and return a :class:`FeedbackNode`."""
+        result = self.run_command(
+            test_command,
+            workspace,
+            timeout=timeout,
+            logs_dir=logs_dir,
+            network_enabled=network_enabled,
+            resource_limits=resource_limits,
+        )
+        source = (
+            "pytest"
+            if "pytest" in test_command
+            else "unittest"
+            if "unittest" in test_command
+            else "custom_test"
+        )
+
+        quality = self.label_signal_quality(result, test_command)
+
+        if result.timed_out:
+            status = "timeout"
+        elif result.exit_code == 0:
+            status = "passed"
+        else:
+            status = "failed"
+
+        summary = self._summarize(result)
+        return FeedbackNode(
+            source=source,
+            result=status,
+            raw_output_ref=result.log_path or "",
+            signal_quality=quality,
+            observed_summary=summary,
+            related_actions=related_actions or [],
+            exit_code=result.exit_code,
+            duration_ms=result.duration_ms,
+        )
+
+    # ------------------------------------------------------------------
+    # Signal quality labeling
+    # ------------------------------------------------------------------
+
+    def label_signal_quality(self, result: CommandResult, test_command: str) -> SignalQuality:
+        """Classify the signal quality of a command result.
+
+        Rules (applied in priority order):
+
+        1. **exit_code == 0** -- ``valid_signal``
+        2. **timed_out** -- ``noisy_signal``
+        3. **assertion failure with stack trace** -- ``valid_signal``
+        4. **syntax / import / dependency setup error** -- ``environment_error``
+        5. **flaky indicators** -- ``noisy_signal``
+        6. **insufficient output** (both stdout and stderr empty) -- ``insufficient_signal``
+        7. Default -- ``valid_signal``
+        """
+        combined_output = f"{result.stdout}\n{result.stderr}"
+
+        if result.exit_code == 0:
+            return "valid_signal"
+
+        if result.timed_out:
+            return "noisy_signal"
+
+        if _ASSERTION_PATTERNS.search(combined_output):
+            return "valid_signal"
+
+        if _SYNTAX_ERROR_PATTERNS.search(combined_output):
+            return "environment_error"
+
+        if _IMPORT_ERROR_PATTERNS.search(combined_output):
+            return "environment_error"
+
+        if _SETUP_ERROR_PATTERNS.search(combined_output):
+            return "environment_error"
+
+        if _FLAKY_PATTERNS.search(combined_output):
+            return "noisy_signal"
+
+        if not result.stdout.strip() and not result.stderr.strip():
+            return "insufficient_signal"
+
+        return "valid_signal"
+
+    # ------------------------------------------------------------------
+    # Workspace snapshots & environment hashing
+    # ------------------------------------------------------------------
+
+    def snapshot_workspace(self, workspace_path: Path, artifacts_dir: Path) -> str:
+        """Snapshot workspace files and return a SHA-256 hash.
+
+        The hash covers file paths, sizes, and modification times.  A record
+        is appended to ``artifacts_dir / workspace_snapshots.jsonl``.
+        """
+        artifacts_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        for path in sorted(workspace_path.rglob("*")):
+            if path.is_file() and ".git" not in path.parts and "__pycache__" not in path.parts:
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                digest.update(str(path.relative_to(workspace_path)).encode("utf-8"))
+                digest.update(str(stat.st_size).encode("utf-8"))
+                digest.update(str(int(stat.st_mtime)).encode("utf-8"))
+        snapshot = digest.hexdigest()
+        snapshot_file = artifacts_dir / "workspace_snapshots.jsonl"
+        with snapshot_file.open("a", encoding="utf-8") as handle:
+            handle.write(snapshot + "\n")
+        return snapshot
+
+    def compute_env_hash(self, workspace_path: Path) -> str:
+        """Compute a SHA-256 hash of environment- defining files.
+
+        Includes ``requirements.txt``, ``pyproject.toml``, ``setup.py``, etc.
+        Also incorporates platform and Python version so that cross-platform
+        mismatches are detected.
+        """
+        digest = hashlib.sha256()
+        digest.update(platform.platform().encode("utf-8"))
+        digest.update(platform.python_version().encode("utf-8"))
+
+        if workspace_path.exists():
+            # Sort for deterministic ordering across runs.
+            for name in sorted(
+                p.name for p in workspace_path.iterdir() if p.is_file()
+            )[:200]:
+                digest.update(name.encode("utf-8"))
+
+            for filename in _ENV_HASH_FILENAMES:
+                target = workspace_path / filename
+                if target.is_file():
+                    try:
+                        digest.update(filename.encode("utf-8"))
+                        digest.update(target.read_bytes())
+                    except OSError:
+                        continue
+
+        return digest.hexdigest()
+
+    # ------------------------------------------------------------------
+    # Environment isolation
+    # ------------------------------------------------------------------
+
+    def _isolated_env(self, cwd: Path, network: bool = False) -> dict[str, str]:
+        """Build an isolated environment dict for shadow-worktree execution."""
+        env = os.environ.copy()
+        env["PYTHONPYCACHEPREFIX"] = str(cwd / ".pycache_isolated")
+        env["PYTEST_CACHE_DIR"] = str(cwd / ".pytest_cache_isolated")
+        env["PIP_CACHE_DIR"] = str(cwd / ".pip_cache_isolated")
+        env["XDG_CACHE_HOME"] = str(cwd / ".cache_isolated")
+        env["PYTEST_ADDOPTS"] = (
+            f"{env.get('PYTEST_ADDOPTS', '')} -o cache_dir={cwd / '.pytest_cache_isolated'}"
+        ).strip()
+        if not network:
+            env.update(NETWORK_BLOCKED_ENV)
+        return env
+
+    # Keep the old name as a backward-compatible alias.
+    def isolated_env(self, cwd: Path) -> dict[str, str]:
+        """Backward-compatible wrapper around :meth:`_isolated_env`."""
+        return self._isolated_env(cwd, network=False)
+
+    # ------------------------------------------------------------------
+    # Resource limits (POSIX)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _set_resource_limits(cpu_seconds: int, memory_mb: int):
+        """Return a *preexec_fn* that sets ``RLIMIT_CPU`` and ``RLIMIT_AS``."""
+
+        def limiter() -> None:
+            _resource_mod.setrlimit(_resource_mod.RLIMIT_CPU, (cpu_seconds, cpu_seconds))
+            _resource_mod.setrlimit(
+                _resource_mod.RLIMIT_AS,
+                (memory_mb * 1024 * 1024, memory_mb * 1024 * 1024),
+            )
+
+        return limiter
+
+    # Legacy static method kept for backward compatibility.
+    def _limit_resources(self) -> None:
+        _resource_mod.setrlimit(_resource_mod.RLIMIT_CPU, (120, 120))
+        memory = 2 * 1024 * 1024 * 1024
+        _resource_mod.setrlimit(_resource_mod.RLIMIT_AS, (memory, memory))
+
+    # ------------------------------------------------------------------
+    # Command validation
+    # ------------------------------------------------------------------
+
+    def _validate_command(self, command: str) -> None:
+        """Validate *command* against blocklist and/or whitelist."""
+        parts = shlex.split(command)
+        if not parts:
+            raise ValueError("empty command")
+        tokens = set(parts)
+
+        # Blocklist is always enforced regardless of mode.
+        blocked = tokens & self.blocked_tokens
+        if blocked:
+            raise ValueError(f"blocked sandbox command token(s): {sorted(blocked)}")
+
+        executable = Path(parts[0]).name if parts else ""
+
+        if self.whitelist_mode:
+            if executable not in self.command_whitelist:
+                raise ValueError(
+                    f"command executable not in whitelist: {executable!r} "
+                    f"(allowed: {sorted(self.command_whitelist)})"
+                )
+        else:
+            if executable not in self.allowed_executables:
+                raise ValueError(
+                    f"command executable is not whitelisted: {executable!r}"
+                )
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _validate_patch(patch: str) -> None:
+        if "\n--- /" in patch or "\n+++ /" in patch:
+            raise ValueError("absolute paths are not allowed in patches")
+
+    @staticmethod
+    def _summarize(result: CommandResult) -> str:
+        text = "\n".join([result.stdout, result.stderr]).strip()
+        if not text:
+            return f"exit_code={result.exit_code}"
+        lines = [line for line in text.splitlines() if line.strip()]
+        tail = "\n".join(lines[-20:])
+        return tail[:4000]
+
+    def _snapshot_artifacts(self, cwd: Path, logs_dir: Path | None) -> str | None:
+        if logs_dir is None:
+            return None
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        for path in sorted(cwd.rglob("*")):
+            if path.is_file() and ".git" not in path.parts and "__pycache__" not in path.parts:
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                digest.update(str(path.relative_to(cwd)).encode("utf-8"))
+                digest.update(str(stat.st_size).encode("utf-8"))
+                digest.update(str(int(stat.st_mtime)).encode("utf-8"))
+        snapshot = digest.hexdigest()
+        snapshot_file = logs_dir / "artifact_snapshots.jsonl"
+        with snapshot_file.open("a", encoding="utf-8") as handle:
+            handle.write(snapshot + "\n")
+        return snapshot

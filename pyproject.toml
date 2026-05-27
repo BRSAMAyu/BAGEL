@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bagel-coder"
+version = "0.1.0"
+description = "BAGEL-Coder: evidence-driven runtime for falsifiable belief attribution in coding agents."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "networkx>=3.2",
+  "pydantic>=2.7",
+  "pyyaml>=6.0",
+  "typer>=0.12",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.scripts]
+bagel = "bagel.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["bagel*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

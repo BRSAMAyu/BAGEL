@@ -1,0 +1,457 @@
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from bagel.schemas.task import TaskResult
+
+
+# ---------------------------------------------------------------------------
+# Metric computation: single run
+# ---------------------------------------------------------------------------
+
+def compute_single_run_metrics(run_dir: Path) -> dict[str, Any]:
+    """Compute metrics for a single run from its artifacts on disk.
+
+    Reads ``metrics.json`` and ``final.patch`` from the run directory and
+    derives the full set of evaluation metrics.
+
+    Parameters
+    ----------
+    run_dir:
+        Path to the run directory (e.g. ``runs/run_xxx/``).
+
+    Returns
+    -------
+    dict with all 16+ metric keys.
+    """
+    metrics_path = run_dir / "metrics.json"
+    if metrics_path.exists():
+        with open(metrics_path, encoding="utf-8") as f:
+            stored = json.load(f)
+    else:
+        stored = {}
+
+    patch_path = run_dir / "final.patch"
+    patch_text = ""
+    if patch_path.exists():
+        patch_text = patch_path.read_text(encoding="utf-8")
+
+    # Build the complete metric set from stored values and derived values.
+    result: dict[str, Any] = {
+        "final_success_rate": stored.get("final_success_rate", 0.0),
+        "first_pass_success_rate": stored.get("first_pass_success_rate", 0.0),
+        "recovery_after_first_failure": stored.get("recovery_after_first_failure", False),
+        "cost_to_success": stored.get("cost_to_success"),
+        "wasted_retry_ratio": stored.get("wasted_retry_ratio", 0.0),
+        "token_cost": stored.get("token_cost", 0),
+        "token_in": stored.get("token_in", 0),
+        "token_out": stored.get("token_out", 0),
+        "tool_call_count": stored.get("tool_call_count", 0),
+        "wall_clock_time": stored.get("wall_clock_time", 0.0),
+        "valid_probe_rate": stored.get("valid_probe_rate", 0.0),
+        "noisy_probe_rate": stored.get("noisy_probe_rate", 0.0),
+        "entropy_reduction": stored.get("entropy_reduction", 0.0),
+        "omitted_belief_precision": stored.get("omitted_belief_precision"),
+        "omitted_belief_recall": stored.get("omitted_belief_recall"),
+        "cascade_failure_rate": stored.get("cascade_failure_rate", 0.0),
+        "regression_breakage_rate": stored.get("regression_breakage_rate", 0.0),
+        "patch_correctness": stored.get("patch_correctness", False),
+        "baseline_kind": stored.get("baseline_kind"),
+        "iterations": stored.get("iterations", 0),
+        "model_cost_usd": stored.get("model_cost_usd", 0.0),
+        "patch_size_bytes": len(patch_text.encode("utf-8")),
+        "had_first_failure": stored.get("had_first_failure", False),
+    }
+
+    # Derive patch complexity from diff hunks.
+    if patch_text:
+        hunk_count = patch_text.count("@@") // 2
+        result["patch_hunk_count"] = hunk_count
+        files_changed = set()
+        for line in patch_text.splitlines():
+            if line.startswith("--- a/") or line.startswith("+++ b/"):
+                files_changed.add(line.split("/", 1)[-1] if "/" in line else line)
+        result["patch_files_changed"] = len(files_changed)
+    else:
+        result["patch_hunk_count"] = 0
+        result["patch_files_changed"] = 0
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Metric computation: aggregate across runs
+# ---------------------------------------------------------------------------
+
+def compute_metrics(results: list[TaskResult]) -> dict[str, float]:
+    """Compute all required aggregate metrics from a list of task results.
+
+    Returns a flat dictionary with the following keys (all floats 0-1 where
+    applicable):
+
+    1. final_success_rate
+    2. first_pass_success_rate
+    3. recovery_after_first_failure
+    4. cost_to_success (mean tool_call_count among successes)
+    5. wasted_retry_ratio
+    6. token_cost (mean total tokens)
+    7. tool_call_count (mean)
+    8. wall_clock_time (mean seconds)
+    9. valid_probe_rate
+    10. noisy_probe_rate
+    11. entropy_reduction
+    12. omitted_belief_precision (if data available)
+    13. omitted_belief_recall (if data available)
+    14. cascade_failure_rate
+    15. regression_breakage_rate
+    16. patch_correctness
+    """
+    total = len(results)
+    if total == 0:
+        return _empty_aggregate_metrics()
+
+    # Count successes
+    successes = sum(1 for r in results if r.success)
+
+    # First-pass success: succeeded on the very first attempt (no iteration)
+    first_pass = sum(
+        1 for r in results
+        if r.metrics.get("first_pass_success_rate", 0.0) == 1.0
+    )
+
+    # Recovery: tasks that had a failure but eventually succeeded
+    had_failure = [
+        r for r in results
+        if r.metrics.get("had_first_failure", False)
+        or (not r.metrics.get("first_pass_success_rate") and r.success)
+    ]
+    recovered = sum(1 for r in had_failure if r.success)
+
+    # Cost to success: mean tool_call_count among successes
+    success_costs = [
+        r.metrics.get("tool_call_count", 0)
+        for r in results
+        if r.success
+    ]
+    cost_to_success = (
+        sum(success_costs) / len(success_costs) if success_costs else 0.0
+    )
+
+    # Wasted retry ratio: (total_attempts - successes) / total_attempts
+    total_iterations = sum(r.metrics.get("iterations", 1) for r in results)
+    wasted_retry_ratio = (
+        max(0, total_iterations - successes) / max(1, total_iterations)
+    )
+
+    # Token cost
+    token_costs = [r.metrics.get("token_cost", 0) for r in results]
+    mean_token_cost = sum(token_costs) / total
+
+    # Token in/out
+    token_in_list = [r.metrics.get("token_in", 0) for r in results]
+    token_out_list = [r.metrics.get("token_out", 0) for r in results]
+
+    # Tool call count
+    tool_calls = [r.metrics.get("tool_call_count", 0) for r in results]
+    mean_tool_calls = sum(tool_calls) / total
+
+    # Wall clock time
+    wall_times = [r.metrics.get("wall_clock_time", 0.0) for r in results]
+    mean_wall_time = sum(wall_times) / total
+
+    # Probe rates (only meaningful for BAGEL and ablation runs)
+    probe_rates = [
+        r.metrics.get("valid_probe_rate", 0.0)
+        for r in results
+        if r.metrics.get("valid_probe_rate") is not None
+    ]
+    mean_valid_probe_rate = sum(probe_rates) / len(probe_rates) if probe_rates else 0.0
+
+    noisy_rates = [
+        r.metrics.get("noisy_probe_rate", 0.0)
+        for r in results
+        if r.metrics.get("noisy_probe_rate") is not None
+    ]
+    mean_noisy_probe_rate = sum(noisy_rates) / len(noisy_rates) if noisy_rates else 0.0
+
+    # Entropy reduction
+    entropy_vals = [
+        r.metrics.get("entropy_reduction", 0.0)
+        for r in results
+        if r.metrics.get("entropy_reduction") is not None
+    ]
+    mean_entropy_reduction = sum(entropy_vals) / len(entropy_vals) if entropy_vals else 0.0
+
+    # Omitted belief precision/recall (if data available)
+    omitted_prec = [
+        r.metrics.get("omitted_belief_precision")
+        for r in results
+        if r.metrics.get("omitted_belief_precision") is not None
+    ]
+    omitted_rec = [
+        r.metrics.get("omitted_belief_recall")
+        for r in results
+        if r.metrics.get("omitted_belief_recall") is not None
+    ]
+    mean_omitted_precision = sum(omitted_prec) / len(omitted_prec) if omitted_prec else None
+    mean_omitted_recall = sum(omitted_rec) / len(omitted_rec) if omitted_rec else None
+
+    # Cascade failure rate
+    cascade_vals = [r.metrics.get("cascade_failure_rate", 0.0) for r in results]
+    mean_cascade = sum(cascade_vals) / total
+
+    # Regression breakage rate: among successes, how many introduced regressions
+    regression_vals = [r.metrics.get("regression_breakage_rate", 0.0) for r in results]
+    mean_regression = sum(regression_vals) / total
+
+    # Patch correctness
+    patch_correct = sum(1 for r in results if r.metrics.get("patch_correctness", r.success))
+    patch_correctness_rate = patch_correct / total
+
+    return {
+        "final_success_rate": successes / total,
+        "first_pass_success_rate": first_pass / total,
+        "recovery_after_first_failure": recovered / max(1, len(had_failure)),
+        "cost_to_success": cost_to_success,
+        "wasted_retry_ratio": wasted_retry_ratio,
+        "token_cost_mean": mean_token_cost,
+        "token_in_mean": sum(token_in_list) / total,
+        "token_out_mean": sum(token_out_list) / total,
+        "tool_call_count_mean": mean_tool_calls,
+        "wall_clock_time_mean": mean_wall_time,
+        "valid_probe_rate_mean": mean_valid_probe_rate,
+        "noisy_probe_rate_mean": mean_noisy_probe_rate,
+        "entropy_reduction_mean": mean_entropy_reduction,
+        "omitted_belief_precision": mean_omitted_precision,
+        "omitted_belief_recall": mean_omitted_recall,
+        "cascade_failure_rate_mean": mean_cascade,
+        "regression_breakage_rate_mean": mean_regression,
+        "patch_correctness": patch_correctness_rate,
+        "total_runs": total,
+        "total_successes": successes,
+        "total_first_pass": first_pass,
+        "total_recovered": recovered,
+        "total_had_failure": len(had_failure),
+    }
+
+
+# ---------------------------------------------------------------------------
+# summarize_results: per-row table for ExperimentReport
+# ---------------------------------------------------------------------------
+
+def summarize_results(results: list[TaskResult]) -> list[dict]:
+    """Produce a comprehensive per-run metrics table for ExperimentReport.
+
+    Each row contains all 16 metrics for a single run, plus identifying
+    information (run_id, task_id, success).
+    """
+    rows: list[dict] = []
+    for result in results:
+        rows.append(
+            {
+                # Identity
+                "run_id": result.run_id,
+                "task_id": result.task_id,
+                "success": result.success,
+                "baseline_kind": result.metrics.get("baseline_kind", ""),
+                # Core metrics (1-16)
+                "final_success_rate": result.metrics.get("final_success_rate", 1.0 if result.success else 0.0),
+                "first_pass_success_rate": result.metrics.get("first_pass_success_rate", 0.0),
+                "recovery_after_first_failure": result.metrics.get("recovery_after_first_failure", False),
+                "cost_to_success": result.metrics.get("cost_to_success"),
+                "wasted_retry_ratio": result.metrics.get("wasted_retry_ratio", 0.0),
+                "token_cost": result.metrics.get("token_cost", 0),
+                "token_in": result.metrics.get("token_in", 0),
+                "token_out": result.metrics.get("token_out", 0),
+                "tool_call_count": result.metrics.get("tool_call_count", 0),
+                "wall_clock_time": result.metrics.get("wall_clock_time", 0.0),
+                "valid_probe_rate": result.metrics.get("valid_probe_rate", 0.0),
+                "noisy_probe_rate": result.metrics.get("noisy_probe_rate", 0.0),
+                "entropy_reduction": result.metrics.get("entropy_reduction", 0.0),
+                "omitted_belief_precision": result.metrics.get("omitted_belief_precision"),
+                "omitted_belief_recall": result.metrics.get("omitted_belief_recall"),
+                "cascade_failure_rate": result.metrics.get("cascade_failure_rate", 0.0),
+                "regression_breakage_rate": result.metrics.get("regression_breakage_rate", 0.0),
+                "patch_correctness": result.metrics.get("patch_correctness", result.success),
+                # Supplementary
+                "model_cost_usd": result.metrics.get("model_cost_usd", 0.0),
+                "iterations": result.metrics.get("iterations", 0),
+                "had_first_failure": result.metrics.get("had_first_failure", False),
+            }
+        )
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Same-budget enforcement
+# ---------------------------------------------------------------------------
+
+class SameBudgetEnforcer:
+    """Enforces same-budget comparison between baselines and BAGEL.
+
+    All agents must run under the same constraints:
+    - same base model
+    - same token budget
+    - same time budget
+    - same tool budget
+    - same repo state
+    - same tests
+
+    Usage::
+
+        enforcer = SameBudgetEnforcer(
+            token_budget=200000,
+            time_budget_seconds=3600,
+            tool_budget=50,
+        )
+        compliance = enforcer.check_compliance(result)
+        if not all(compliance.values()):
+            ...  # flag the run
+    """
+
+    def __init__(
+        self,
+        token_budget: int = 200000,
+        time_budget_seconds: int = 3600,
+        tool_budget: int = 50,
+    ) -> None:
+        self.token_budget = token_budget
+        self.time_budget_seconds = time_budget_seconds
+        self.tool_budget = tool_budget
+
+    def check_compliance(self, result: TaskResult) -> dict[str, bool]:
+        """Check whether a single TaskResult stayed within budget.
+
+        Returns a dict of compliance flags.
+        """
+        total_tokens = result.metrics.get("token_cost", 0)
+        wall_time = result.metrics.get("wall_clock_time", 0.0)
+        tool_calls = result.metrics.get("tool_call_count", 0)
+
+        return {
+            "within_token_budget": total_tokens <= self.token_budget,
+            "within_time_budget": wall_time <= self.time_budget_seconds,
+            "within_tool_budget": tool_calls <= self.tool_budget,
+            "budget_compliant": (
+                total_tokens <= self.token_budget
+                and wall_time <= self.time_budget_seconds
+                and tool_calls <= self.tool_budget
+            ),
+        }
+
+    def check_compliance_all(
+        self, results: list[TaskResult]
+    ) -> list[dict[str, bool]]:
+        """Check compliance for a batch of results."""
+        return [self.check_compliance(r) for r in results]
+
+    def filter_compliant(
+        self, results: list[TaskResult]
+    ) -> list[TaskResult]:
+        """Return only results that are fully budget-compliant."""
+        return [
+            r for r in results
+            if self.check_compliance(r).get("budget_compliant", False)
+        ]
+
+    def compliance_report(
+        self, results: list[TaskResult]
+    ) -> dict[str, Any]:
+        """Produce a summary of budget compliance across all results.
+
+        Returns aggregate statistics on how many runs were compliant and
+        where violations occurred.
+        """
+        checks = self.check_compliance_all(results)
+        total = len(checks)
+        if total == 0:
+            return {"total": 0, "compliant": 0, "compliance_rate": 0.0, "violations": {}}
+
+        compliant = sum(1 for c in checks if c.get("budget_compliant", False))
+        token_violations = sum(1 for c in checks if not c.get("within_token_budget", True))
+        time_violations = sum(1 for c in checks if not c.get("within_time_budget", True))
+        tool_violations = sum(1 for c in checks if not c.get("within_tool_budget", True))
+
+        # Compute mean overruns for violations
+        token_overruns = [
+            r.metrics.get("token_cost", 0) - self.token_budget
+            for r, c in zip(results, checks)
+            if not c.get("within_token_budget", True)
+        ]
+        time_overruns = [
+            r.metrics.get("wall_clock_time", 0.0) - self.time_budget_seconds
+            for r, c in zip(results, checks)
+            if not c.get("within_time_budget", True)
+        ]
+        tool_overruns = [
+            r.metrics.get("tool_call_count", 0) - self.tool_budget
+            for r, c in zip(results, checks)
+            if not c.get("within_tool_budget", True)
+        ]
+
+        return {
+            "total": total,
+            "compliant": compliant,
+            "compliance_rate": compliant / total,
+            "violations": {
+                "token": {
+                    "count": token_violations,
+                    "mean_overrun_tokens": (
+                        sum(token_overruns) / len(token_overruns) if token_overruns else 0.0
+                    ),
+                },
+                "time": {
+                    "count": time_violations,
+                    "mean_overrun_seconds": (
+                        sum(time_overruns) / len(time_overruns) if time_overruns else 0.0
+                    ),
+                },
+                "tool": {
+                    "count": tool_violations,
+                    "mean_overrun_calls": (
+                        sum(tool_overruns) / len(tool_overruns) if tool_overruns else 0.0
+                    ),
+                },
+            },
+            "budgets": {
+                "token_budget": self.token_budget,
+                "time_budget_seconds": self.time_budget_seconds,
+                "tool_budget": self.tool_budget,
+            },
+        }
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _empty_aggregate_metrics() -> dict[str, float]:
+    """Return a zeroed-out aggregate metrics dict."""
+    return {
+        "final_success_rate": 0.0,
+        "first_pass_success_rate": 0.0,
+        "recovery_after_first_failure": 0.0,
+        "cost_to_success": 0.0,
+        "wasted_retry_ratio": 0.0,
+        "token_cost_mean": 0.0,
+        "token_in_mean": 0.0,
+        "token_out_mean": 0.0,
+        "tool_call_count_mean": 0.0,
+        "wall_clock_time_mean": 0.0,
+        "valid_probe_rate_mean": 0.0,
+        "noisy_probe_rate_mean": 0.0,
+        "entropy_reduction_mean": 0.0,
+        "omitted_belief_precision": None,
+        "omitted_belief_recall": None,
+        "cascade_failure_rate_mean": 0.0,
+        "regression_breakage_rate_mean": 0.0,
+        "patch_correctness": 0.0,
+        "total_runs": 0,
+        "total_successes": 0,
+        "total_first_pass": 0,
+        "total_recovered": 0,
+        "total_had_failure": 0,
+    }

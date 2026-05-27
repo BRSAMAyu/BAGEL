@@ -1,0 +1,22 @@
+suite_id: local_benchmark_template
+description: >
+  Template for running BAGEL-Coder over local benchmark task manifests.
+  Keep benchmark repositories checked out locally and point repo_path to each
+  task workspace or per-task copy.
+
+sources:
+  - name: tensor_broadcasting_example
+    format: bagel_json
+    path: ../../examples/tensor_broadcasting_mismatch/suite.json
+    limit: 1
+
+agents:
+  - name: bagel_full_minimax
+    kind: bagel_full
+    budget_iterations: 3
+  - name: best_of_2
+    kind: best_of_n
+    budget_iterations: 3
+    n: 2
+
+output: runs/local_benchmark_report.json

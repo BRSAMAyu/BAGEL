@@ -1,0 +1,61 @@
+{
+  "suite_id": "suite_f2588e9b226f",
+  "results": [
+    {
+      "run_id": "run_22f10cdd07ae",
+      "task_id": "tensor_broadcasting_mismatch_case",
+      "success": true,
+      "final_patch": "diff --git a/bagel_target.py b/bagel_target.py\nindex da94f88..bcf0ab5 100644\n--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,12 @@\n def add_broadcast(a, b):\n-    return [x + y for x, y in zip(a, b)]\n+    \"\"\"Elementwise addition with minimal Python-list broadcasting.\n+\n+    Supports equal lengths and singleton expansion on either side.\n+    \"\"\"\n+    if len(a) == len(b):\n+        return [x + y for x, y in zip(a, b)]\n+    if len(a) == 1:\n+        return [a[0] + y for y in b]\n+    if len(b) == 1:\n+        return [x + b[0] for x in a]\n+    raise ValueError(f\"cannot broadcast lengths {len(a)} and {len(b)}\")\n",
+      "metrics": {
+        "tool_call_count": 3,
+        "valid_probe_rate": 1.0,
+        "noisy_probe_rate": 0.0,
+        "recovery_after_first_failure": true,
+        "wall_clock_time": 1.6302149295806885,
+        "entropy_reduction": 1.0
+      },
+      "report_path": "runs/run_22f10cdd07ae/report.md",
+      "events_path": "runs/run_22f10cdd07ae/events.sqlite"
+    },
+    {
+      "run_id": "run_18898ab5dc60",
+      "task_id": "tensor_broadcasting_mismatch_case",
+      "success": true,
+      "final_patch": "diff --git a/bagel_target.py b/bagel_target.py\nindex da94f88..bcf0ab5 100644\n--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,12 @@\n def add_broadcast(a, b):\n-    return [x + y for x, y in zip(a, b)]\n+    \"\"\"Elementwise addition with minimal Python-list broadcasting.\n+\n+    Supports equal lengths and singleton expansion on either side.\n+    \"\"\"\n+    if len(a) == len(b):\n+        return [x + y for x, y in zip(a, b)]\n+    if len(a) == 1:\n+        return [a[0] + y for y in b]\n+    if len(b) == 1:\n+        return [x + b[0] for x in a]\n+    raise ValueError(f\"cannot broadcast lengths {len(a)} and {len(b)}\")\n",
+      "metrics": {
+        "tool_call_count": 3,
+        "valid_probe_rate": 1.0,
+        "noisy_probe_rate": 0.0,
+        "recovery_after_first_failure": true,
+        "wall_clock_time": 1.7083778381347656,
+        "entropy_reduction": 1.0,
+        "best_of_n": 2,
+        "wasted_retry_ratio": 0.5
+      },
+      "report_path": "runs/run_18898ab5dc60/report.md",
+      "events_path": "runs/run_18898ab5dc60/events.sqlite"
+    }
+  ],
+  "metrics_table": [
+    {
+      "run_id": "run_22f10cdd07ae",
+      "task_id": "tensor_broadcasting_mismatch_case",
+      "success": true,
+      "recovery_after_first_failure": true,
+      "tool_call_count": 3,
+      "wall_clock_time": 1.6302149295806885,
+      "valid_probe_rate": 1.0,
+      "noisy_probe_rate": 0.0
+    },
+    {
+      "run_id": "run_18898ab5dc60",
+      "task_id": "tensor_broadcasting_mismatch_case",
+      "success": true,
+      "recovery_after_first_failure": true,
+      "tool_call_count": 3,
+      "wall_clock_time": 1.7083778381347656,
+      "valid_probe_rate": 1.0,
+      "noisy_probe_rate": 0.0
+    }
+  ]
+}

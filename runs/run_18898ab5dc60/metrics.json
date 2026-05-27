@@ -1,0 +1,8 @@
+{
+  "entropy_reduction": 1.0,
+  "noisy_probe_rate": 0.0,
+  "recovery_after_first_failure": true,
+  "tool_call_count": 3,
+  "valid_probe_rate": 1.0,
+  "wall_clock_time": 1.6303207874298096
+}

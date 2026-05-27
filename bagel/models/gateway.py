@@ -1,0 +1,485 @@
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from typing import Any, Literal, Protocol, TypeVar
+
+from pydantic import Field, TypeAdapter
+
+from bagel.config.loader import ModelRoleConfig
+from bagel.core.hashing import sha256_json, sha256_text
+from bagel.schemas.base import StrictBaseModel, canonical_json
+
+
+ModelRole = Literal["executor", "primary_auditor", "adversarial_auditor", "summarizer", "report_writer"]
+T = TypeVar("T")
+
+# ---------------------------------------------------------------------------
+# Pricing table (USD per million tokens, approximate 2025-2026)
+# ---------------------------------------------------------------------------
+PRICING_TABLE: dict[str, dict[str, float]] = {
+    "claude-sonnet-4-6": {"input": 3.0, "output": 15.0},
+    "claude-opus-4-7": {"input": 15.0, "output": 75.0},
+    "claude-haiku-4-5": {"input": 0.80, "output": 4.0},
+    "gpt-4o": {"input": 2.5, "output": 10.0},
+    "gpt-4o-mini": {"input": 0.15, "output": 0.60},
+    "deepseek-chat": {"input": 0.14, "output": 0.28},
+    "MiniMax-M2.7": {"input": 0.1, "output": 0.1},
+    "glm-5.1": {"input": 1.0, "output": 5.0},
+    "mock": {"input": 0.0, "output": 0.0},
+}
+
+
+def calculate_cost(model_id: str, token_in: int, token_out: int) -> float:
+    """Calculate USD cost for a model call."""
+    pricing = PRICING_TABLE.get(model_id, {"input": 1.0, "output": 5.0})
+    return (token_in / 1_000_000 * pricing["input"]) + (token_out / 1_000_000 * pricing["output"])
+
+
+# ---------------------------------------------------------------------------
+# Role isolation: each role is restricted to a specific data view
+# ---------------------------------------------------------------------------
+ROLE_CONTEXT_RULES: dict[str, str] = {
+    "executor": "active_fig_slice",
+    "primary_auditor": "shadow_graph",
+    "adversarial_auditor": "shadow_graph",
+    "arbiter": "evidence_matrix",
+    "summarizer": "event_summary",
+    "report_writer": "full_trace",
+}
+
+# Arbiter is not a ModelRole (programmatic only) but is included in rules for
+# reference; the literal type remains the five model-backed roles.
+
+
+# ---------------------------------------------------------------------------
+# Counterfactual priming template for belief revision
+# ---------------------------------------------------------------------------
+COUNTERFACTUAL_PRIMING_TEMPLATE = """You are revising only the hypothesis {belief_id}.
+Keep all unrelated upstream assumptions unchanged.
+Regenerate only actions whose support depends on {belief_id}.
+Preserve code style, API contract, and unaffected tests.
+
+Original belief claim: {old_claim}
+Revised belief claim: {new_claim}
+Reason for revision: {reason}
+
+The upstream topology and unrelated beliefs must remain stable.
+"""
+
+
+# ---------------------------------------------------------------------------
+# Role-specific default system prompts
+# ---------------------------------------------------------------------------
+ROLE_DEFAULT_PROMPTS: dict[str, str] = {
+    "executor": (
+        "You are the Executor inside BAGEL-Coder. "
+        "You must emit schema-valid JSON only. Before any high-impact patch, beliefs must "
+        "be explicit, falsifiable, and actionable. For code_edit actions, produce a real "
+        "unified diff and preserve unrelated code."
+    ),
+    "primary_auditor": (
+        "You are the Primary Auditor inside BAGEL-Coder. "
+        "You examine the Shadow Fingerprint Graph to detect inconsistencies, "
+        "identity mismatches, and structural flaws in the belief graph. "
+        "Emit schema-valid JSON with your audit findings."
+    ),
+    "adversarial_auditor": (
+        "You are the Adversarial Auditor inside BAGEL-Coder. "
+        "Your role is to stress-test beliefs by proposing counter-examples, "
+        "edge cases, and potential failure modes via the Shadow Fingerprint Graph. "
+        "Emit schema-valid JSON with your adversarial analysis."
+    ),
+    "summarizer": (
+        "You are the Summarizer inside BAGEL-Coder. "
+        "You produce concise event summaries from the BAGEL event stream, "
+        "distilling key decisions, belief revisions, and outcomes. "
+        "Emit schema-valid JSON with the summary."
+    ),
+    "report_writer": (
+        "You are the Report Writer inside BAGEL-Coder. "
+        "You have access to the full trace and produce the final human-readable report, "
+        "including rationale for decisions, cost breakdown, and outcome assessment. "
+        "Emit schema-valid JSON with the report."
+    ),
+}
+
+
+# ---------------------------------------------------------------------------
+# RunCostLedger: accumulates cost across a run
+# ---------------------------------------------------------------------------
+class RunCostLedger:
+    """Accumulates token usage and cost across all model calls in a run."""
+
+    def __init__(self) -> None:
+        self.entries: list[dict[str, Any]] = []
+
+    def record(
+        self,
+        role: str,
+        model_id: str,
+        token_in: int,
+        token_out: int,
+        cost_usd: float,
+        latency_ms: int,
+    ) -> None:
+        self.entries.append({
+            "role": role,
+            "model_id": model_id,
+            "token_in": token_in,
+            "token_out": token_out,
+            "cost_usd": cost_usd,
+            "latency_ms": latency_ms,
+        })
+
+    @property
+    def total_cost(self) -> float:
+        return sum(e["cost_usd"] for e in self.entries)
+
+    @property
+    def total_tokens_in(self) -> int:
+        return sum(e["token_in"] for e in self.entries)
+
+    @property
+    def total_tokens_out(self) -> int:
+        return sum(e["token_out"] for e in self.entries)
+
+    def by_role(self) -> dict[str, float]:
+        costs: dict[str, float] = {}
+        for e in self.entries:
+            costs[e["role"]] = costs.get(e["role"], 0.0) + e["cost_usd"]
+        return costs
+
+
+# ---------------------------------------------------------------------------
+# PromptRegistry: prompt template management with versioning
+# ---------------------------------------------------------------------------
+class PromptRegistry:
+    """Manages prompt templates with versioning for reproducibility."""
+
+    def __init__(self) -> None:
+        self.templates: dict[str, str] = {}
+        self._hashes: dict[str, str] = {}
+
+    def register(self, name: str, template: str) -> None:
+        self.templates[name] = template
+        self._hashes[name] = sha256_text(template)
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return a snapshot of all prompt hashes for event recording."""
+        return {
+            "template_hashes": dict(self._hashes),
+            "registry_hash": sha256_json(self._hashes),
+        }
+
+
+class ModelResponse(StrictBaseModel):
+    role: ModelRole
+    model_id: str
+    prompt_hash: str
+    output_hash: str
+    parsed: dict[str, Any]
+    prompt_text: str = ""
+    raw_text: str
+    token_in: int = 0
+    token_out: int = 0
+    cost_usd: float = 0.0
+    latency_ms: int = 0
+    provider: str | None = None
+    error: str | None = None
+
+
+class ChatMessage(StrictBaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: str
+    name: str | None = None
+
+
+class ChatCompletion(StrictBaseModel):
+    content: str
+    raw_response: dict[str, Any]
+    model_id: str
+    usage: dict[str, Any] = Field(default_factory=dict)
+
+
+class ModelProvider(Protocol):
+    provider_name: str
+
+    def chat(self, messages: list[ChatMessage], config: ModelRoleConfig) -> ChatCompletion:
+        ...
+
+
+class MiniMaxProvider:
+    provider_name = "minimax"
+    allowed_model = "MiniMax-M2.7"
+
+    def chat(self, messages: list[ChatMessage], config: ModelRoleConfig) -> ChatCompletion:
+        if config.model != self.allowed_model:
+            raise RuntimeError(f"MiniMax token-plan runs are pinned to {self.allowed_model}; got {config.model}")
+        api_key = os.environ.get(config.api_key_env) or os.environ.get("MINIMAX_API_KEY")
+        if not api_key:
+            raise RuntimeError(f"missing MiniMax API key environment variable: {config.api_key_env} or MINIMAX_API_KEY")
+        base_url = os.environ.get("OPENAI_BASE_URL") or config.base_url
+        endpoint = base_url.rstrip("/") + "/chat/completions"
+        payload = {
+            "model": config.model,
+            "messages": [message.model_dump(exclude_none=True) for message in messages],
+            "temperature": config.temperature,
+            "top_p": config.top_p,
+            "max_completion_tokens": config.max_completion_tokens,
+            "stream": False,
+        }
+        if config.reasoning_split:
+            payload["reasoning_split"] = True
+        request = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=config.timeout_seconds) as response:
+                raw = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"MiniMax API HTTP {exc.code}: {body[:1000]}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"MiniMax API request failed: {exc.reason}") from exc
+        base_resp = raw.get("base_resp") or {}
+        if base_resp.get("status_code") not in (None, 0):
+            raise RuntimeError(f"MiniMax API error {base_resp.get('status_code')}: {base_resp.get('status_msg')}")
+        choices = raw.get("choices") or []
+        if not choices:
+            raise RuntimeError("MiniMax API returned no choices")
+        message = choices[0].get("message", {})
+        content = message.get("content", "")
+        if not content and message.get("reasoning_details"):
+            content = "\n".join(str(item.get("text", "")) for item in message.get("reasoning_details", []))
+        return ChatCompletion(content=content, raw_response=raw, model_id=raw.get("model", config.model), usage=raw.get("usage") or {})
+
+
+class GLMProvider:
+    provider_name = "glm"
+    allowed_model = "glm-5.1"
+
+    def chat(self, messages: list[ChatMessage], config: ModelRoleConfig) -> ChatCompletion:
+        if config.model != self.allowed_model:
+            raise RuntimeError(f"GLM coding API runs are pinned to {self.allowed_model}; got {config.model}")
+        api_key = os.environ.get(config.api_key_env) or os.environ.get("GLM_API_KEY") or os.environ.get("BIGMODEL_API_KEY")
+        if not api_key:
+            raise RuntimeError(f"missing GLM API key environment variable: {config.api_key_env}, GLM_API_KEY, or BIGMODEL_API_KEY")
+        base_url = config.base_url.rstrip("/")
+        endpoint = base_url + "/chat/completions"
+        payload = {
+            "model": config.model,
+            "messages": [message.model_dump(exclude_none=True) for message in messages],
+            "temperature": config.temperature,
+            "top_p": config.top_p,
+            "max_completion_tokens": config.max_completion_tokens,
+            "stream": False,
+        }
+        request = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=config.timeout_seconds) as response:
+                raw = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"GLM API HTTP {exc.code}: {body[:1000]}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"GLM API request failed: {exc.reason}") from exc
+        choices = raw.get("choices") or []
+        if not choices:
+            raise RuntimeError("GLM API returned no choices")
+        message = choices[0].get("message", {})
+        content = message.get("content", "")
+        return ChatCompletion(content=content, raw_response=raw, model_id=raw.get("model", config.model), usage=raw.get("usage") or {})
+
+
+class MockProvider:
+    provider_name = "mock"
+
+    def __init__(self, content: str) -> None:
+        self.content = content
+
+    def chat(self, messages: list[ChatMessage], config: ModelRoleConfig) -> ChatCompletion:
+        return ChatCompletion(content=self.content, raw_response={"mock": True}, model_id=config.model, usage={"prompt_tokens": 1, "completion_tokens": 1})
+
+
+class ModelGateway:
+    """Schema-first gateway with provider-backed structured output."""
+
+    def __init__(self, providers: dict[str, ModelProvider] | None = None) -> None:
+        self.providers = providers or {"minimax": MiniMaxProvider(), "glm": GLMProvider()}
+        self.ledger = RunCostLedger()
+        self.prompt_registry = PromptRegistry()
+        # Pre-register role default prompts
+        for name, template in ROLE_DEFAULT_PROMPTS.items():
+            self.prompt_registry.register(name, template)
+        # Register counterfactual priming template
+        self.prompt_registry.register("counterfactual_priming", COUNTERFACTUAL_PRIMING_TEMPLATE)
+
+    # ------------------------------------------------------------------
+    # Role isolation
+    # ------------------------------------------------------------------
+    @staticmethod
+    def validate_role_context(role: str, context_type: str) -> bool:
+        """Validate that the context being passed matches the role's allowed view."""
+        allowed = ROLE_CONTEXT_RULES.get(role, "any")
+        if allowed == "any":
+            return True
+        return context_type == allowed
+
+    # ------------------------------------------------------------------
+    # Counterfactual priming
+    # ------------------------------------------------------------------
+    def format_counterfactual_prompt(
+        self, belief_id: str, old_claim: str, new_claim: str, reason: str
+    ) -> str:
+        """Format a counterfactual priming prompt for belief revision."""
+        return COUNTERFACTUAL_PRIMING_TEMPLATE.format(
+            belief_id=belief_id, old_claim=old_claim, new_claim=new_claim, reason=reason
+        )
+
+    def counterfactual_priming_prompt(self, belief_id: str, revised_claim: str, context: dict[str, Any]) -> str:
+        """Legacy counterfactual prompt (JSON form) for backward compatibility."""
+        return canonical_json(
+            {
+                "instruction": "Revise only the named hypothesis. Keep unrelated upstream assumptions, code style, API contract, and unaffected tests unchanged.",
+                "belief_id": belief_id,
+                "revised_claim": revised_claim,
+                "context": context,
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # Role default prompt lookup
+    # ------------------------------------------------------------------
+    def get_role_system_prompt(self, role: ModelRole) -> str:
+        """Return the default system prompt for a given role."""
+        return ROLE_DEFAULT_PROMPTS.get(role, ROLE_DEFAULT_PROMPTS["executor"])
+
+    # ------------------------------------------------------------------
+    # Validation and structured output
+    # ------------------------------------------------------------------
+    def validate_structured_output(self, role: ModelRole, model_id: str, prompt: str, raw_output: str, schema: type[T]) -> tuple[T, ModelResponse]:
+        adapter = TypeAdapter(schema)
+        json_text = extract_json_object(raw_output)
+        parsed = adapter.validate_json(json_text)
+        response = ModelResponse(
+            role=role,
+            model_id=model_id,
+            prompt_hash=sha256_text(prompt),
+            output_hash=sha256_text(raw_output),
+            parsed=parsed.model_dump(mode="json") if hasattr(parsed, "model_dump") else {"value": parsed},
+            prompt_text=prompt,
+            raw_text=raw_output,
+            token_in=len(prompt.split()),
+            token_out=len(raw_output.split()),
+        )
+        return parsed, response
+
+    # ------------------------------------------------------------------
+    # Main completion entry point
+    # ------------------------------------------------------------------
+    def complete_structured(self, role: ModelRole, role_config: ModelRoleConfig, messages: list[ChatMessage], schema: type[T]) -> tuple[T, ModelResponse]:
+        if not role_config.enabled or role_config.provider == "none":
+            raise RuntimeError(f"model role is disabled: {role}")
+        provider = self.providers.get(role_config.provider)
+        if provider is None:
+            raise RuntimeError(f"unsupported model provider: {role_config.provider}")
+        prompt = canonical_json([message.model_dump(exclude_none=True) for message in messages])
+        t_start = time.monotonic()
+        last_error: Exception | None = None
+        completion: ChatCompletion | None = None
+        for _ in range(max(1, role_config.max_retries + 1)):
+            completion = provider.chat(messages, role_config)
+            try:
+                parsed, response = self.validate_structured_output(role, completion.model_id, prompt, completion.content, schema)
+                break
+            except Exception as exc:
+                last_error = exc
+        else:
+            assert last_error is not None
+            raise last_error
+        assert completion is not None
+        elapsed_ms = int((time.monotonic() - t_start) * 1000)
+        usage = completion.usage
+        token_in = int(usage.get("prompt_tokens") or 0)
+        token_out = int(usage.get("completion_tokens") or 0)
+        # Calculate cost: prefer per-role config pricing; fall back to pricing table
+        if role_config.input_cost_per_m_tokens > 0 or role_config.output_cost_per_m_tokens > 0:
+            cost_usd = (token_in / 1_000_000.0) * role_config.input_cost_per_m_tokens + (token_out / 1_000_000.0) * role_config.output_cost_per_m_tokens
+        else:
+            cost_usd = calculate_cost(completion.model_id, token_in, token_out)
+        response = response.model_copy(
+            update={
+                "token_in": token_in,
+                "token_out": token_out,
+                "cost_usd": cost_usd,
+                "latency_ms": elapsed_ms,
+                "provider": role_config.provider,
+            }
+        )
+        self.ledger.record(
+            role=role,
+            model_id=completion.model_id,
+            token_in=token_in,
+            token_out=token_out,
+            cost_usd=cost_usd,
+            latency_ms=elapsed_ms,
+        )
+        return parsed, response
+
+
+def extract_json_object(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = stripped.strip("`")
+        if stripped.lower().startswith("json"):
+            stripped = stripped[4:].strip()
+    try:
+        json.loads(stripped)
+        return stripped
+    except json.JSONDecodeError:
+        pass
+    start = stripped.find("{")
+    if start < 0:
+        raise ValueError("model output does not contain a JSON object")
+    depth = 0
+    in_string = False
+    escaped = False
+    for idx in range(start, len(stripped)):
+        char = stripped[idx]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        else:
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    candidate = stripped[start : idx + 1]
+                    json.loads(candidate)
+                    return candidate
+    raise ValueError("model output contains an incomplete JSON object")
