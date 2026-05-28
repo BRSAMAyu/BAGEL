@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from bagel.utils.token_counter import TokenCounter
+
 
 @dataclass
 class ContextSnapshot:
@@ -54,9 +56,6 @@ class ContextSnapshot:
 class ContextBudget:
     """Real-time context budget manager."""
 
-    # Approximate tokens per character (conservative)
-    CHARS_PER_TOKEN = 4
-
     def __init__(self, total_budget: int = 200_000) -> None:
         self._total_budget = total_budget
         self._l1_content: str = ""
@@ -64,6 +63,7 @@ class ContextBudget:
         self._l3_content: str = ""
         self._l3_compressed: str = ""
         self._pinned: list[str] = []
+        self._counter = TokenCounter()
 
     def set_l1_index(self, content: str) -> None:
         self._l1_content = content
@@ -86,11 +86,11 @@ class ContextBudget:
         self._pinned = [p for p in self._pinned if p != path]
 
     def snapshot(self) -> ContextSnapshot:
-        l1_tokens = len(self._l1_content) // self.CHARS_PER_TOKEN
-        l2_tokens = sum(len(v) for v in self._l2_files.values()) // self.CHARS_PER_TOKEN
+        l1_tokens = self._counter.chars_to_tokens(len(self._l1_content))
+        l2_tokens = self._counter.chars_to_tokens(sum(len(v) for v in self._l2_files.values()))
         l3_raw = len(self._l3_content)
         l3_compressed = len(self._l3_compressed)
-        l3_tokens = l3_compressed // self.CHARS_PER_TOKEN
+        l3_tokens = self._counter.chars_to_tokens(l3_compressed)
 
         compressed_pct = 0.0
         if l3_raw > 0:

@@ -12,6 +12,7 @@ from pydantic import Field, TypeAdapter
 from bagel.config.loader import ModelRoleConfig
 from bagel.core.hashing import sha256_json, sha256_text
 from bagel.schemas.base import StrictBaseModel, canonical_json
+from bagel.utils.token_counter import count_tokens
 
 
 ModelRole = Literal["executor", "primary_auditor", "adversarial_auditor", "summarizer", "report_writer"]
@@ -414,8 +415,8 @@ class ModelGateway:
             parsed=parsed.model_dump(mode="json") if hasattr(parsed, "model_dump") else {"value": parsed},
             prompt_text=prompt,
             raw_text=raw_output,
-            token_in=len(prompt.split()),
-            token_out=len(raw_output.split()),
+            token_in=count_tokens(prompt),
+            token_out=count_tokens(raw_output),
         )
         return parsed, response
 

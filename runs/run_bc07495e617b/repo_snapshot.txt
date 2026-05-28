@@ -1,3 +1,0 @@
-.gitignore
-bagel_target.py
-tests/test_broadcast.py

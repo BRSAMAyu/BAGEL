@@ -1,9 +1,0 @@
-```diff
---- a/bagel_target.py
-+++ b/bagel_target.py
-@@ -1,4 +1,4 @@
- def target(values):
-     total = sum(values)
--    return [int(v / total * 100) for v in values]
-+    return [int(float(v) / total * 100) for v in values]
-```

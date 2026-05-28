@@ -1,1 +1,0 @@
-Looking at the code, the issue is that `int()` truncates floating-point values instead of properly rounding them. This can cause incorrect

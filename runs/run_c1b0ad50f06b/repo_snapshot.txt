@@ -1,4 +1,0 @@
-.gitignore
-bagel_target.py
-tests/__init__.py
-tests/test_behavior.py

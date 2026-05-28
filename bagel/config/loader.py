@@ -15,7 +15,7 @@ class RuntimeConfig(StrictBaseModel):
     max_wall_time_minutes: int = 60
     snapshot_isolation: bool = True
     runs_dir: Path = Path("runs")
-    meta_budget_fraction: float = 0.30
+    meta_budget_fraction: float = 0.10
 
 
 class ArbiterConfig(StrictBaseModel):
