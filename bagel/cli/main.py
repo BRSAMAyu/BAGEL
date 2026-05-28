@@ -342,14 +342,13 @@ def create_mission(
     # Initialize MPD
     mpd = MasterProgressDocument()
     mpd.mission_type = mission_type
-    mpd.vision_summary = constitution.north_star.get("one_sentence", "N/A") if constitution else "Sentinel mission"
-    mpd.output_dir = str(output_dir.resolve())
+    mpd.vision = constitution.north_star.get("one_sentence", "N/A") if constitution else "Sentinel mission"
+    mpd.product_name = name or "unnamed"
     mpd.save(output_dir / ".bagel" / "progress.md")
 
-    # Load runtime config and start mission
+    # Load runtime config
     cfg = load_config(config if config.exists() else None)
-    runtime = GenesisRuntime(mission, cfg)
-    runtime.mpd = mpd
+    runtime = GenesisRuntime(cfg)
 
     console = Console()
     console.print(f"[bold orange3]Starting BAGEL Genesis Mission:[/bold orange3] {mission_type}")

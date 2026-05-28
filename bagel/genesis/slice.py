@@ -6,25 +6,25 @@ Each slice is decomposed into CodingTasks for execution by BagelRuntime.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+
+from pydantic import Field
 
 from bagel.schemas.base import StrictBaseModel, new_id
 
 
-@dataclass
 class ValueSlice(StrictBaseModel):
     """A user-value-closed unit of product functionality."""
-    id: str = field(default_factory=lambda: new_id("slice"))
+    id: str = Field(default_factory=lambda: new_id("slice"))
     name: str = ""
     user_goal: str = ""          # What the user accomplishes with this slice
     priority: int = 1            # 1=highest (P0), 2=P1, 3=P2
-    includes: list[str] = field(default_factory=list)  # features within this slice
+    includes: list[str] = Field(default_factory=list)  # features within this slice
     status: Literal["pending", "running", "completed", "failed"] = "pending"
-    completed_items: list[str] = field(default_factory=list)
-    failed_items: list[str] = field(default_factory=list)
-    coding_task_ids: list[str] = field(default_factory=list)
+    completed_items: list[str] = Field(default_factory=list)
+    failed_items: list[str] = Field(default_factory=list)
+    coding_task_ids: list[str] = Field(default_factory=list)
     completed_at: float = 0.0
     error_message: str = ""
 
@@ -61,10 +61,9 @@ class ValueSlice(StrictBaseModel):
         self.error_message = error
 
 
-@dataclass
 class SliceManifest(StrictBaseModel):
     """Manifest of all Value Slices for a Genesis mission."""
-    slices: list[ValueSlice] = field(default_factory=list)
+    slices: list[ValueSlice] = Field(default_factory=list)
     manifest_version: str = "1.0"
 
     def get_by_priority(self) -> list[ValueSlice]:
@@ -86,7 +85,7 @@ def load_slices_from_manifest(bagel_dir: Path) -> list[ValueSlice]:
     if not manifest_path.exists():
         return []
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    return [ValueSlice(**s) for s in data.get("slices", [])]
+    return [ValueSlice.model_validate(s) for s in data.get("slices", [])]
 
 
 def save_slices_manifest(bagel_dir: Path, slices: list[ValueSlice]) -> None:
@@ -119,19 +118,19 @@ def scaffold_default_slices(product_type: str = "web_app") -> list[ValueSlice]:
     """Scaffold a default set of slices based on product type."""
     if product_type == "cli_tool":
         return [
-            ValueSlice(id="VS-001", name="CLI Entry Point", priority=1,
-                      user_goal="User runs the CLI and sees the help output",
-                      includes=["cli_entry", "help_command", "error_handling"]),
-            ValueSlice(id="VS-002", name="Core Command", priority=1,
-                      user_goal="Core command executes successfully",
-                      includes=["core_command", "config_loading", "output_rendering"]),
+            ValueSlice.model_validate({"id": "VS-001", "name": "CLI Entry Point", "priority": 1,
+                      "user_goal": "User runs the CLI and sees the help output",
+                      "includes": ["cli_entry", "help_command", "error_handling"]}),
+            ValueSlice.model_validate({"id": "VS-002", "name": "Core Command", "priority": 1,
+                      "user_goal": "Core command executes successfully",
+                      "includes": ["core_command", "config_loading", "output_rendering"]}),
         ]
     else:
         return [
-            ValueSlice(id="VS-001", name="Project Setup", priority=1,
-                      user_goal="Project scaffolds successfully",
-                      includes=["project_init", "dependency_install", "dev_server"]),
-            ValueSlice(id="VS-002", name="Core Feature", priority=1,
-                      user_goal="Core user workflow completes end-to-end",
-                      includes=["data_model", "api_routes", "frontend_ui", "tests"]),
+            ValueSlice.model_validate({"id": "VS-001", "name": "Project Setup", "priority": 1,
+                      "user_goal": "Project scaffolds successfully",
+                      "includes": ["project_init", "dependency_install", "dev_server"]}),
+            ValueSlice.model_validate({"id": "VS-002", "name": "Core Feature", "priority": 1,
+                      "user_goal": "Core user workflow completes end-to-end",
+                      "includes": ["data_model", "api_routes", "frontend_ui", "tests"]}),
         ]

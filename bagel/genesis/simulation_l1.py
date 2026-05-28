@@ -97,22 +97,64 @@ class L1DeterministicSimulator:
     def _check_no_dead_end_navigation(self, workspace: Path) -> L1CheckResult:
         """Check that navigation elements don't lead to dead ends (404)."""
         dead_ends = []
-        # Look for hrefs/links to files that don't exist
+        # Check HTML files for internal hrefs to static files
         for f in workspace.rglob("*.html"):
             try:
                 content = f.read_text(encoding="utf-8", errors="ignore")
-                hrefs = re.findall(r'href=["\'](/[^\"\']+)["\']', content)
+                hrefs = re.findall(r'href=["\']([^"\']+)["\']', content)
                 for href in hrefs:
-                    # Check if this is an internal link that should resolve
-                    if href.startswith("/") and not href.startswith("//"):
-                        pass  # Can't easily verify without running server
+                    if href.startswith(("#", "http://", "https://", "mailto:", "//", "javascript:")):
+                        continue
+                    if href.startswith("/"):
+                        # Absolute path — check if file exists relative to workspace
+                        target = workspace / href.lstrip("/")
+                    else:
+                        # Relative path — check relative to the HTML file
+                        target = f.parent / href
+                    # Strip query/fragment
+                    clean = target.name.split("?")[0].split("#")[0]
+                    target = target.parent / clean
+                    if clean and not target.exists():
+                        # Skip common SPA route patterns (no file extension)
+                        if "." not in clean:
+                            continue
+                        dead_ends.append(f"{f.relative_to(workspace)} → {href}")
             except Exception:
                 pass
+
+        # Check React/Next.js route files for Link hrefs
+        for ext in [".tsx", ".jsx"]:
+            for f in workspace.rglob(f"*{ext}"):
+                try:
+                    content = f.read_text(encoding="utf-8", errors="ignore")
+                    link_hrefs = re.findall(r'<Link\s[^>]*href=["\']([^"\']+)["\']', content)
+                    for href in link_hrefs:
+                        if href.startswith(("#", "http", "/", "mailto:")):
+                            continue
+                        # Dynamic routes like [id] are not dead ends
+                        if "[" in href:
+                            continue
+                        target = f.parent / href
+                        clean = target.name.split("?")[0].split("#")[0]
+                        target = target.parent / clean
+                        if clean and "." in clean and not target.exists():
+                            dead_ends.append(f"{f.relative_to(workspace)} → {href}")
+                except Exception:
+                    pass
+
+        if dead_ends:
+            return L1CheckResult(
+                check_id="NO-DEAD-ENDS",
+                name="Navigation has no dead ends",
+                passed=False,
+                detail=f"Found {len(dead_ends)} potential dead-end links",
+                locations=dead_ends[:5],
+            )
         return L1CheckResult(
             check_id="NO-DEAD-ENDS",
             name="Navigation has no dead ends",
             passed=True,
-            detail="Static check passed — runtime navigation needs browser test",
+            detail="All static links resolve to existing files",
         )
 
     def _check_async_has_loading_error_retry(self, workspace: Path) -> L1CheckResult:

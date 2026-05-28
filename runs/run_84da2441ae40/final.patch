@@ -1,0 +1,14 @@
+diff --git a/bagel_target.py b/bagel_target.py
+index 2cf2102..d030ac0 100644
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -3,5 +3,9 @@ def target(values, decimals=2):
+     result = []
+     for v in values:
+         formatted = f"{v:.{decimals}f}"
++        if '.' in formatted:
++            formatted = formatted.rstrip('0')
++            if formatted.endswith('.'):
++                formatted += '0'
+         result.append(formatted)
+     return result

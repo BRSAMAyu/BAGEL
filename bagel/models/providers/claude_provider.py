@@ -26,11 +26,31 @@ class ClaudeProvider:
         # Convert messages to Anthropic format
         anthropic_messages = []
         system_content = None
+        
+        # Check if the model supports prompt caching (all Claude 3/3.5 models on the messages endpoint)
+        use_caching = any(
+            x in config.model.lower() 
+            for x in ["claude-3", "claude-3-5", "claude-3.5", "claude-sonnet", "claude-opus", "claude-haiku"]
+        )
+
         for m in messages:
             if m.role == "system":
                 system_content = m.content
             else:
-                anthropic_messages.append({"role": m.role, "content": m.content})
+                # If caching is enabled and message content is large, use content block formatting with caching
+                if use_caching and len(m.content) > 1000:
+                    anthropic_messages.append({
+                        "role": m.role,
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": m.content,
+                                "cache_control": {"type": "ephemeral"}
+                            }
+                        ]
+                    })
+                else:
+                    anthropic_messages.append({"role": m.role, "content": m.content})
 
         payload: dict = {
             "model": config.model,
@@ -39,16 +59,29 @@ class ClaudeProvider:
             "temperature": config.temperature,
         }
         if system_content:
-            payload["system"] = system_content
+            if use_caching:
+                payload["system"] = [
+                    {
+                        "type": "text",
+                        "text": system_content,
+                        "cache_control": {"type": "ephemeral"}
+                    }
+                ]
+            else:
+                payload["system"] = system_content
+
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        }
+        if use_caching:
+            headers["anthropic-beta"] = "prompt-caching-2024-07-31"
 
         request = urllib.request.Request(
             endpoint,
             data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "Content-Type": "application/json",
-            },
+            headers=headers,
             method="POST",
         )
 

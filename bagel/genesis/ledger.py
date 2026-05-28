@@ -8,14 +8,14 @@ Extends the existing DecisionJournal with Genesis-specific fields:
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from pydantic import Field
 
 from bagel.schemas.base import StrictBaseModel
 
 
-@dataclass
 class GenesisDecisionEntry(StrictBaseModel):
     """Extended decision entry with Genesis-specific fields."""
     step_id: str = ""
@@ -23,9 +23,9 @@ class GenesisDecisionEntry(StrictBaseModel):
     decision: str = ""
     reason: str = ""
     confidence: float = 0.5
-    alternatives: list[str] = field(default_factory=list)
+    alternatives: list[str] = Field(default_factory=list)
     outcome: str | None = None
-    evidence_basis: list[str] = field(default_factory=list)
+    evidence_basis: list[str] = Field(default_factory=list)
 
     # Genesis-specific fields
     phase_id: str = ""

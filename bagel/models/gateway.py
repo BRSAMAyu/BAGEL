@@ -429,16 +429,27 @@ class ModelGateway:
         if provider is None:
             raise RuntimeError(f"unsupported model provider: {role_config.provider}")
         prompt = canonical_json([message.model_dump(exclude_none=True) for message in messages])
+        active_messages = list(messages)
         t_start = time.monotonic()
         last_error: Exception | None = None
         completion: ChatCompletion | None = None
-        for _ in range(max(1, role_config.max_retries + 1)):
-            completion = provider.chat(messages, role_config)
+        for retry_idx in range(max(1, role_config.max_retries + 1)):
+            completion = provider.chat(active_messages, role_config)
             try:
                 parsed, response = self.validate_structured_output(role, completion.model_id, prompt, completion.content, schema)
                 break
             except Exception as exc:
                 last_error = exc
+                if retry_idx < role_config.max_retries:
+                    active_messages.append(ChatMessage(role="assistant", content=completion.content))
+                    active_messages.append(ChatMessage(
+                        role="user",
+                        content=(
+                            f"Your previous response failed JSON parsing/schema validation with error:\n{exc}\n\n"
+                            f"Please correct the JSON structure, ensure all required fields are present, "
+                            f"and emit the valid JSON block only without any conversational wrapper."
+                        )
+                    ))
         else:
             assert last_error is not None
             raise last_error
@@ -473,24 +484,39 @@ class ModelGateway:
 
 
 def extract_json_object(text: str) -> str:
-    stripped = text.strip()
-    if stripped.startswith("```"):
-        stripped = stripped.strip("`")
-        if stripped.lower().startswith("json"):
-            stripped = stripped[4:].strip()
+    # 1. Clean markdown codeblocks anywhere in the text
+    import re
+    cleaned = text.strip()
+    
+    # Extract from ```json ... ``` or ``` ... ```
+    match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
+    if match:
+        cleaned = match.group(1).strip()
+    
+    # Remove leading/trailing conversational text if backticks are gone but raw JSON is enclosed
+    if not (cleaned.startswith("{") or cleaned.startswith("[")):
+        match_raw = re.search(r"(\{.*\})", cleaned, re.DOTALL)
+        if match_raw:
+            cleaned = match_raw.group(1).strip()
+
+    # 2. Fix trailing commas before braces or brackets (common LLM artifact)
+    cleaned = re.sub(r",\s*([\]}])", r"\1", cleaned)
+
     try:
-        json.loads(stripped)
-        return stripped
+        json.loads(cleaned)
+        return cleaned
     except json.JSONDecodeError:
         pass
-    start = stripped.find("{")
+
+    # 3. Fallback: Brace balancing parser
+    start = cleaned.find("{")
     if start < 0:
         raise ValueError("model output does not contain a JSON object")
     depth = 0
     in_string = False
     escaped = False
-    for idx in range(start, len(stripped)):
-        char = stripped[idx]
+    for idx in range(start, len(cleaned)):
+        char = cleaned[idx]
         if in_string:
             if escaped:
                 escaped = False
@@ -506,7 +532,12 @@ def extract_json_object(text: str) -> str:
             elif char == "}":
                 depth -= 1
                 if depth == 0:
-                    candidate = stripped[start : idx + 1]
-                    json.loads(candidate)
-                    return candidate
+                    candidate = cleaned[start : idx + 1]
+                    # Also apply trailing comma fix to the candidate
+                    candidate = re.sub(r",\s*([\]}])", r"\1", candidate)
+                    try:
+                        json.loads(candidate)
+                        return candidate
+                    except json.JSONDecodeError:
+                        pass
     raise ValueError("model output contains an incomplete JSON object")

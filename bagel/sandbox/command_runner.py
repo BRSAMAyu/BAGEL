@@ -189,26 +189,58 @@ class LocalSandbox:
             resource_limits.memory_mb,
         ) if resource_limits and hasattr(os, "fork") and platform.system() != "Darwin" else None
 
+        # Define combined preexec function to support setsid and limits
+        def preexec_fn_combined():
+            if hasattr(os, "setsid"):
+                os.setsid()
+            if preexec:
+                preexec()
+
         try:
-            completed = subprocess.run(
+            p = subprocess.Popen(
                 command,
                 cwd=cwd,
                 shell=True,
                 text=True,
-                capture_output=True,
-                timeout=timeout,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 env=env,
-                preexec_fn=preexec,
+                preexec_fn=preexec_fn_combined if hasattr(os, "setsid") or preexec else None,
             )
+            stdout, stderr = p.communicate(timeout=timeout)
             timed_out = False
-            exit_code = completed.returncode
-            stdout = completed.stdout
-            stderr = completed.stderr
+            exit_code = p.returncode
         except subprocess.TimeoutExpired as exc:
             timed_out = True
             exit_code = 124
-            stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else (exc.stdout.decode("utf-8", errors="replace") if exc.stdout else "")
-            stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ((exc.stderr.decode("utf-8", errors="replace") if exc.stderr else "") or "command timed out")
+            # Double-barrier termination
+            import signal
+            if hasattr(os, "killpg") and hasattr(os, "setsid"):
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                # Wait up to 2.0s
+                shutdown_start = time.time()
+                while time.time() - shutdown_start < 2.0:
+                    if p.poll() is not None:
+                        break
+                    time.sleep(0.1)
+                if p.poll() is None:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            else:
+                p.terminate()
+                time.sleep(0.5)
+                if p.poll() is None:
+                    p.kill()
+            # Clean up streams
+            try:
+                stdout, stderr = p.communicate(timeout=1.0)
+            except Exception:
+                stdout, stderr = "", "command timed out"
 
         duration_ms = int((time.time() - started) * 1000)
         artifact_snapshot = self._snapshot_artifacts(cwd, logs_dir) if logs_dir else None
@@ -420,6 +452,41 @@ class LocalSandbox:
         ).strip()
         if not network:
             env.update(NETWORK_BLOCKED_ENV)
+            # Create a sandboxed socket connection interception folder
+            containment_dir = cwd / ".sandbox_containment"
+            containment_dir.mkdir(parents=True, exist_ok=True)
+            sitecustomize_path = containment_dir / "sitecustomize.py"
+            if not sitecustomize_path.exists():
+                code = (
+                    "import socket\n"
+                    "import sys\n"
+                    "\n"
+                    "_orig_connect = socket.socket.connect\n"
+                    "_orig_connect_ex = socket.socket.connect_ex\n"
+                    "\n"
+                    "def sandboxed_connect(self, address):\n"
+                    "    host = address[0]\n"
+                    "    if host not in ('localhost', '127.0.0.1', '::1'):\n"
+                    "        raise socket.error(f'Network access blocked by sandbox containment: {address}')\n"
+                    "    return _orig_connect(self, address)\n"
+                    "\n"
+                    "def sandboxed_connect_ex(self, address):\n"
+                    "    host = address[0]\n"
+                    "    if host not in ('localhost', '127.0.0.1', '::1'):\n"
+                    "        import errno\n"
+                    "        return errno.EACCES\n"
+                    "    return _orig_connect_ex(self, address)\n"
+                    "\n"
+                    "socket.socket.connect = sandboxed_connect\n"
+                    "socket.socket.connect_ex = sandboxed_connect_ex\n"
+                )
+                sitecustomize_path.write_text(code, encoding="utf-8")
+            
+            orig_pythonpath = env.get("PYTHONPATH", "")
+            if orig_pythonpath:
+                env["PYTHONPATH"] = f"{containment_dir}:{orig_pythonpath}"
+            else:
+                env["PYTHONPATH"] = str(containment_dir)
         return env
 
     # Keep the old name as a backward-compatible alias.
@@ -456,6 +523,10 @@ class LocalSandbox:
 
     def _validate_command(self, command: str) -> None:
         """Validate *command* against blocklist and/or whitelist."""
+        stripped = command.strip()
+        if not stripped:
+            raise ValueError("empty command")
+            
         parts = shlex.split(command)
         if not parts:
             raise ValueError("empty command")
@@ -466,19 +537,36 @@ class LocalSandbox:
         if blocked:
             raise ValueError(f"blocked sandbox command token(s): {sorted(blocked)}")
 
-        executable = Path(parts[0]).name if parts else ""
+        # Split parts by shell operators to validate all chained commands
+        operators = {";", "&&", "||", "|", "&"}
+        segments: list[list[str]] = []
+        current_segment: list[str] = []
+        for part in parts:
+            if part in operators:
+                if current_segment:
+                    segments.append(current_segment)
+                    current_segment = []
+            else:
+                current_segment.append(part)
+        if current_segment:
+            segments.append(current_segment)
 
-        if self.whitelist_mode:
-            if executable not in self.command_whitelist:
-                raise ValueError(
-                    f"command executable not in whitelist: {executable!r} "
-                    f"(allowed: {sorted(self.command_whitelist)})"
-                )
-        else:
-            if executable not in self.allowed_executables:
-                raise ValueError(
-                    f"command executable is not whitelisted: {executable!r}"
-                )
+        for segment in segments:
+            if not segment:
+                continue
+            executable = Path(segment[0]).name
+            
+            if self.whitelist_mode:
+                if executable not in self.command_whitelist:
+                    raise ValueError(
+                        f"command executable not in whitelist: {executable!r} "
+                        f"(allowed: {sorted(self.command_whitelist)})"
+                    )
+            else:
+                if executable not in self.allowed_executables:
+                    raise ValueError(
+                        f"command executable is not whitelisted: {executable!r}"
+                    )
 
     # ------------------------------------------------------------------
     # Internal helpers

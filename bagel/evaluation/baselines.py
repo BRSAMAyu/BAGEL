@@ -178,7 +178,10 @@ class BaselineRunner:
     def run(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
         if agent.kind == "bagel_full":
             from bagel.runtime import BagelRuntime
-            return BagelRuntime(self.config).run_task(task)
+            result = BagelRuntime(self.config).run_task(task)
+            if "baseline_kind" not in result.metrics:
+                result.metrics["baseline_kind"] = agent.kind
+            return result
 
         if agent.kind in {"best_of_n", "best_of_n_verifier"}:
             return self._best_of_n(task, agent)

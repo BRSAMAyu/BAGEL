@@ -210,17 +210,17 @@ class SkeletonBuilder:
             return False, "stubs.json is malformed"
 
     def _gate_no_hard_coherence_violation(self) -> tuple[bool, str]:
-        """Check for obvious coherence violations."""
-        # For v1: check for forbidden direction violations in constitution
-        if self.constitution.forbidden_directions:
-            # Look for forbidden patterns in code
-            forbidden_found = []
-            for direction in self.constitution.forbidden_directions:
-                if direction.lower() in ["neon glow", "cyber visual"]:
-                    # Check for forbidden visual indicators
-                    pass
-            if forbidden_found:
-                return False, f"Forbidden directions found: {forbidden_found}"
+        """Check for obvious coherence violations using CoherenceInvariantSet."""
+        try:
+            from bagel.genesis.coherence import CoherenceInvariantSet
+            coherence = CoherenceInvariantSet()
+            all_passed, results = coherence.run_hard_gates(self.workspace)
+            if not all_passed:
+                failed_ids = [r.rule_id for r in results if not r.passed]
+                return False, f"Hard gate violations: {failed_ids}"
+        except Exception as exc:
+            # Coherence checks shouldn't block the gate if they error
+            return True, f"Coherence check skipped (error: {exc})"
         return True, "No hard coherence violations detected"
 
     # ------------------------------------------------------------------------

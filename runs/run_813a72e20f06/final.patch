@@ -1,0 +1,13 @@
+```diff
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -1,4 +1,8 @@
+ def target(result):
+-    score, label = result
++    if isinstance(result, dict):
++        score = result["score"]
++        label = result["label"]
++    else:
++        score, label = result
+     return {"score": float(score), "label": label.lower()}
+```

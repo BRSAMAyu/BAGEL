@@ -10,24 +10,24 @@ Every stub is registered with:
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+
+from pydantic import Field
 
 from bagel.schemas.base import StrictBaseModel, new_id
 
 
-@dataclass
 class StubRecord(StrictBaseModel):
     """A registered stub in the system."""
-    id: str = field(default_factory=lambda: new_id("stub"))
+    id: str = Field(default_factory=lambda: new_id("stub"))
     name: str = ""
     type: Literal["ai_pipeline_stub", "api_stub", "data_stub", "ui_stub"] = "api_stub"
     contract_schema: str = ""          # Path to the JSON schema file
     status: Literal["stub", "implemented", "deprecated"] = "stub"
-    allowed_behaviors: list[str] = field(default_factory=list)
-    dependents: list[str] = field(default_factory=list)  # slice IDs or component names that depend on this stub
-    replacement_tests: list[str] = field(default_factory=list)
+    allowed_behaviors: list[str] = Field(default_factory=list)
+    dependents: list[str] = Field(default_factory=list)  # slice IDs or component names that depend on this stub
+    replacement_tests: list[str] = Field(default_factory=list)
     expires_at: str | None = None      # ISO date string, e.g. "2026-06-01"
     created_at: str = ""
     implemented_at: str | None = None

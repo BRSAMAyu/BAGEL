@@ -1,0 +1,10 @@
+diff --git a/bagel_target.py b/bagel_target.py
+index b2b4a77..7272da8 100644
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -11,4 +11,4 @@ class CookieJar:
+     def setdefault(self, name, default=None):
+         if name not in self._cookies:
+             self._cookies[name] = default
+-        return default
++        return self._cookies[name]

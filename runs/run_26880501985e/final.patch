@@ -1,0 +1,12 @@
+diff --git a/bagel_target.py b/bagel_target.py
+index d796a6a..8670c19 100644
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -2,6 +2,6 @@ def target(params, allowed_types):
+     """Validate that all params have values matching allowed types."""
+     errors = []
+     for key, value in params.items():
+-        if type(value) not in allowed_types:
++        if not isinstance(value, tuple(allowed_types)):
+             errors.append(f"{key}: expected {allowed_types}, got {type(value).__name__}")
+     return errors

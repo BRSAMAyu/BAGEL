@@ -1,0 +1,12 @@
+```diff
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -4,5 +4,5 @@ def target(params, allowed_types):
+     """Validate that all params have values matching allowed types."""
+     errors = []
+     for key, value in params.items():
+-        if type(value) not in allowed_types:
++        if not isinstance(value, tuple(allowed_types)):
+             errors.append(f"{key}: expected {allowed_types}, got {type(value).__name__}")
+     return errors
+```

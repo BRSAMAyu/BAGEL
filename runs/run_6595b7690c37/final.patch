@@ -1,0 +1,16 @@
+diff --git a/bagel_target.py b/bagel_target.py
+index 7f9f51f..0c4a249 100644
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -1,2 +1,10 @@
+ def target(batch):
+-    return [row[0] + row[1] for row in batch]
++    out = []
++    for row in batch:
++        if len(row) == 0:
++            out.append(0)
++        elif len(row) == 1:
++            out.append(row[0])
++        else:
++            out.append(row[0] + row[1])
++    return out

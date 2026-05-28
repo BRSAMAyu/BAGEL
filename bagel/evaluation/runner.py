@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,20 @@ from bagel.evaluation.reports import write_aggregate_report, write_metrics_markd
 from bagel.schemas.task import AgentConfig, CodingTask, ExperimentReport, ValidationReport, BridgeReport
 from bagel.evaluation.statistics import bootstrap_ci, mcnemar_test, paired_win_loss_tie, cohens_d
 
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    """Write JSON atomically: write to temp, then os.replace()."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".ckpt_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, default=str)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 class ExperimentRunner:
@@ -28,25 +44,15 @@ class ExperimentRunner:
         *,
         budget_enforcer: SameBudgetEnforcer | None = None,
     ) -> ExperimentReport:
-        """Run all task x agent combinations and produce a report.
-
-        Parameters
-        ----------
-        tasks:
-            Coding tasks to evaluate.
-        agents:
-            Agent configurations to test.
-        output_path:
-            If provided, write the report JSON to this path.
-        budget_enforcer:
-            Optional budget enforcer to validate same-budget compliance.
-            When provided, compliance data is attached to the report.
-        """
-        # Load checkpoint if output_path is provided
+        """Run all task x agent combinations and produce a report."""
         checkpoint_path = None
-        completed_keys = set()
+        completed_keys: set[tuple[str, str]] = set()
         results = []
-        
+
+        # Total runs for progress logging
+        total = len(tasks) * len(agents)
+
+        # Load checkpoint
         if output_path:
             checkpoint_path = output_path.parent / f"{output_path.stem}_checkpoint.json"
             if checkpoint_path.exists():
@@ -58,24 +64,27 @@ class ExperimentRunner:
                     adapter = TypeAdapter(list[TaskResult])
                     results = adapter.validate_python(serialized)
                     for r in results:
-                        agent_kind = r.metrics.get("baseline_kind") or "bagel_full"
-                        completed_keys.add((r.task_id, agent_kind))
+                        completed_keys.add((r.task_id, r.metrics.get("baseline_kind", "") or "bagel_full"))
+                    print(f"Resumed from checkpoint: {len(results)} completed, {total - len(results)} remaining")
                 except Exception:
-                    results = [] # ignore malformed checkpoint
-        
+                    results = []
+
+        run_idx = len(results)
         for task in tasks:
             for agent in agents:
                 key = (task.task_id, agent.kind)
                 if key in completed_keys:
                     continue
+                run_idx += 1
                 res = self.baselines.run(task, agent)
                 results.append(res)
-                
-                # Save checkpoint
+                print(f"[{run_idx}/{total}] {task.task_id} / {agent.kind}: success={res.success}")
+
+                # Save checkpoint atomically
                 if checkpoint_path:
                     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
                     serialized = [r.model_dump(mode="json") for r in results]
-                    checkpoint_path.write_text(json.dumps({"results": serialized}, indent=2, default=str), encoding="utf-8")
+                    _atomic_write_json(checkpoint_path, {"results": serialized})
 
         # Delete checkpoint on successful completion
         if checkpoint_path and checkpoint_path.exists():

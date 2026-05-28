@@ -79,7 +79,7 @@ class BagelRuntime:
 
     def run_task(self, task: CodingTask) -> TaskResult:
         run_id = new_id("run")
-        workspace = self.workspace_manager.prepare(task.repo_path, run_id)
+        workspace = self.workspace_manager.prepare(task.repo_path, run_id, base_commit=task.base_commit)
         store = SQLiteEventStore(workspace.run_dir / "events.sqlite")
         self.latest_fig = fig = FIGStore()
         self.latest_workspace = workspace

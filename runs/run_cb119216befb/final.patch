@@ -1,0 +1,16 @@
+diff --git a/bagel_target.py b/bagel_target.py
+index bf2ca5b..71916e9 100644
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -1,3 +1,11 @@
++def target(items, key=None):
++    """Return count of distinct items, optionally using a key function."""
++    seen = set()
++    for item in items:
++        k = key(item) if key else item
++        if k not in seen:
++            seen.add(k)
++    return len(seen)
+ def target(items, key=None):
+     """Return count of distinct items, optionally using a key function."""
+     seen = []

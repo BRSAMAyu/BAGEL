@@ -1,0 +1,14 @@
+```diff
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -1,2 +1,7 @@
+ def target(batch):
+-    return [sum(row) for row in batch]
++    result = []
++    for row in batch:
++        if row is None:
++            result.append(None)
++        else:
++            result.append(sum(val for val in row if val is not None))
++    return result
+```

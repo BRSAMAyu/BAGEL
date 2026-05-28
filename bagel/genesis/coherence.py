@@ -130,8 +130,27 @@ class CoherenceInvariantSet:
     def get_rule(self, rule_id: str) -> CoherenceRule | None:
         return self._rules.get(rule_id)
 
+    def _wire_builtin_checks(self, workspace: Path) -> None:
+        """Bind workspace-aware built-in checks to rules that don't have a check_fn."""
+        builtin_map = {
+            "ALL-COLORS-TOKEN": lambda: self._check_design_tokens(workspace),
+            "BTN-SHARED": lambda: self.check_button_components(workspace),
+            "ACTION-DENSITY": lambda: self._check_action_density(workspace),
+            "DESTRUCTIVE-CONFIRM": lambda: self.check_destructive_confirm_modals(workspace),
+            "API-MUST-SCHEMA": lambda: self.check_api_schemas_exist(workspace),
+            "ASYNC-LOADING-STATE": lambda: self._check_async_loading(workspace),
+            "AUTH-GUARD": lambda: self._check_auth_guards(workspace),
+            "NO-ABSOLUTE-PATH": lambda: self.check_no_absolute_paths(workspace),
+        }
+        for rule_id, check_fn in builtin_map.items():
+            if rule_id in self._rules and self._rules[rule_id].check_fn is None:
+                self._rules[rule_id].check_fn = check_fn
+
     def run_hard_gates(self, workspace: Path) -> tuple[bool, list[CoherenceCheckResult]]:
         """Run all hard_gate rules. Returns (all_passed, list_of_results)."""
+        # Wire built-in checks for rules without check_fn
+        self._wire_builtin_checks(workspace)
+
         results = []
         failures = []
 
@@ -295,3 +314,83 @@ class CoherenceInvariantSet:
         if not schemas:
             return False, "No contract schemas found"
         return True, f"Found {len(schemas)} contract schemas"
+
+    @staticmethod
+    def _check_design_tokens(workspace: Path) -> tuple[bool, str]:
+        """Check CSS files for hardcoded color values instead of design tokens."""
+        hardcoded_color = re.compile(r'(?:color|background|border-color|bg):\s*#[0-9a-fA-F]{3,8}\b', re.IGNORECASE)
+        violations = []
+        for ext in ["*.css", "*.scss", "*.less"]:
+            for f in workspace.rglob(ext):
+                if "test" in f.name or "vendor" in str(f):
+                    continue
+                try:
+                    content = f.read_text(encoding="utf-8", errors="ignore")
+                    if hardcoded_color.search(content):
+                        violations.append(str(f.relative_to(workspace)))
+                except Exception:
+                    pass
+        if violations:
+            return False, f"Hardcoded colors in: {', '.join(violations[:3])}"
+        return True, "All colors use design tokens"
+
+    @staticmethod
+    def _check_action_density(workspace: Path) -> tuple[bool, str]:
+        """Check that no screen has more than 3 primary action buttons."""
+        # Check React/HTML components for clusters of primary buttons
+        primary_patterns = [
+            re.compile(r'(primary|cta|action).*button', re.IGNORECASE),
+            re.compile(r'variant=["\']primary["\']', re.IGNORECASE),
+        ]
+        for ext in ["*.tsx", "*.jsx", "*.vue", "*.html"]:
+            for f in workspace.rglob(ext):
+                if "test" in f.name:
+                    continue
+                try:
+                    content = f.read_text(encoding="utf-8", errors="ignore")
+                    count = sum(len(p.findall(content)) for p in primary_patterns)
+                    if count > 3:
+                        return False, f"{f.relative_to(workspace)} has {count} primary actions (max 3)"
+                except Exception:
+                    pass
+        return True, "Action density within limits"
+
+    @staticmethod
+    def _check_async_loading(workspace: Path) -> tuple[bool, str]:
+        """Check that async operations have loading/error states."""
+        violations = []
+        for ext in ["*.py", "*.ts", "*.tsx", ".js", "*.jsx"]:
+            for f in workspace.rglob(f"*{ext}"):
+                if "test" in f.name:
+                    continue
+                try:
+                    content = f.read_text(encoding="utf-8", errors="ignore")
+                    has_async = "await" in content or "async" in content or "fetch(" in content
+                    has_loading = "loading" in content.lower() or "is_loading" in content.lower() or "pending" in content.lower()
+                    has_error = "error" in content.lower() or "catch" in content.lower() or "try:" in content.lower()
+                    if has_async and not has_loading:
+                        violations.append(f"{f.relative_to(workspace)}: async without loading state")
+                    if has_async and not has_error:
+                        violations.append(f"{f.relative_to(workspace)}: async without error handling")
+                except Exception:
+                    pass
+        if violations:
+            return False, f"Async issues: {', '.join(violations[:3])}"
+        return True, "All async operations have loading/error states"
+
+    @staticmethod
+    def _check_auth_guards(workspace: Path) -> tuple[bool, str]:
+        """Check that protected routes have auth guards."""
+        auth_indicators = ["auth", "login", "session", "token", "jwt", "middleware"]
+        for f in workspace.rglob("*"):
+            if f.suffix not in [".py", ".ts", ".js"]:
+                continue
+            name_lower = f.name.lower()
+            if ("protected" in name_lower or "private" in name_lower or "admin" in name_lower):
+                try:
+                    content = f.read_text(encoding="utf-8", errors="ignore")
+                    if not any(ind in content.lower() for ind in auth_indicators):
+                        return False, f"Protected file {f.relative_to(workspace)} has no auth guard"
+                except Exception:
+                    pass
+        return True, "Auth guards present on protected routes"

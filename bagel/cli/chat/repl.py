@@ -93,10 +93,6 @@ class REPLChatApp:
             except Exception:
                 self._genesis_mpd = None
 
-        # Load Genesis MPD context for long-running mission awareness
-        self._genesis_mpd: str | None = None
-        self._load_genesis_mpd()
-
     def start(self) -> None:
         self.console.print(
             Panel(
@@ -475,9 +471,19 @@ class REPLChatApp:
         table.add_column("Duration", style="magenta")
 
         mission = GenesisMission()
+        # Build a lookup from completed/skipped/failed phases
+        phase_map: dict[str, tuple[str, float]] = {}
+        for p in mpd.completed_phases:
+            phase_map[p.id] = ("completed", p.duration_seconds)
+        for p in mpd.skipped_phases:
+            phase_map[p.id] = ("skipped", p.duration_seconds)
+        for p in mpd.failed_phases:
+            phase_map[p.id] = ("failed", p.duration_seconds)
+        if mpd.current_phase:
+            phase_map[mpd.current_phase.id] = (mpd.current_phase.status.value, mpd.current_phase.duration_seconds)
+
         for phase in mission.get_phases():
-            status = mpd.phases.get(phase.id, {}).get("status", "pending")
-            duration_data = mpd.phases.get(phase.id, {}).get("duration_seconds", 0)
+            status, duration_data = phase_map.get(phase.id, ("pending", 0))
             if duration_data:
                 duration_str = f"{duration_data:.1f}s"
             else:
@@ -506,10 +512,10 @@ class REPLChatApp:
                 lines.append(f"  • {issue}")
 
         # Show cost
-        if mpd.cost_breakdown:
+        if mpd.cost.by_role:
             lines.append("")
             lines.append("[yellow]Cost Breakdown:[/yellow]")
-            for role, amount in mpd.cost_breakdown.items():
+            for role, amount in mpd.cost.by_role.items():
                 lines.append(f"  {role}: ${amount:.4f}")
 
         return "\n".join(lines)

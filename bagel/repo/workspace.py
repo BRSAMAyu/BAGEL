@@ -29,7 +29,7 @@ class WorkspaceManager:
     def __init__(self, runs_dir: Path) -> None:
         self.runs_dir = runs_dir.resolve()
 
-    def prepare(self, repo_path: Path, run_id: str) -> Workspace:
+    def prepare(self, repo_path: Path, run_id: str, base_commit: str | None = None) -> Workspace:
         run_dir = self.runs_dir / run_id
         root = run_dir / "workspace"
         snapshots_dir = run_dir / "workspace_snapshots"
@@ -56,8 +56,13 @@ class WorkspaceManager:
             directory.mkdir(parents=True, exist_ok=True)
         if root.exists():
             shutil.rmtree(root)
-        ignore = shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "runs")
-        shutil.copytree(repo_path, root, ignore=ignore)
+        if base_commit and (repo_path / ".git").exists():
+            # Real git repo with specific commit — clone preserving history
+            shutil.copytree(repo_path, root)
+            self._run_git(root, ["checkout", base_commit], check=False)
+        else:
+            ignore = shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "runs")
+            shutil.copytree(repo_path, root, ignore=ignore)
         self._ensure_git(root)
         initial_commit = self.commit_snapshot(root, "bagel initial workspace")
         return Workspace(

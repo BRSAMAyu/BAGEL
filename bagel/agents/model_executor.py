@@ -41,7 +41,7 @@ class ModelBackedExecutor:
                 for b in beliefs[:10]:
                     fig_context += f"  - {b.belief_id}: {b.claim} (status: {b.lifecycle_state})\n"
 
-        prompt: dict[str, Any] = {
+        stable_prompt: dict[str, Any] = {
             "task": task.model_dump(mode="json"),
             "contract": "Return exactly one BeliefCommit JSON object. Do not include markdown. The belief must be nominal, actionable, falsifiable, and pre-commit.",
             "required_identity_phase": "Use provisional fingerprint_status and intent fingerprint before any patch exists.",
@@ -99,8 +99,10 @@ class ModelBackedExecutor:
                 "The runtime will also produce assumed_context and speculative_hypothesis beliefs."
             ),
         }
+
+        volatile_prompt: dict[str, Any] = {}
         if fig_context:
-            prompt["fig_context"] = fig_context
+            volatile_prompt["fig_context"] = fig_context
 
         try:
             belief, response = self.gateway.complete_structured(
@@ -108,7 +110,8 @@ class ModelBackedExecutor:
                 self.role_config,
                 [
                     ChatMessage(role="system", content=EXECUTOR_SYSTEM),
-                    ChatMessage(role="user", content=json.dumps(prompt, ensure_ascii=False)),
+                    ChatMessage(role="user", content=json.dumps(stable_prompt, ensure_ascii=False)),
+                    ChatMessage(role="user", content=json.dumps(volatile_prompt, ensure_ascii=False) if volatile_prompt else "No additional fig_context."),
                 ],
                 BeliefCommit,
             )
@@ -142,21 +145,9 @@ class ModelBackedExecutor:
         if fig is not None:
             fig_context = project_fig_slice_for_executor(fig)
 
-        prompt: dict[str, Any] = {
+        stable_prompt: dict[str, Any] = {
             "task": task.model_dump(mode="json"),
-            "belief": belief.model_dump(mode="json"),
-            "feedback": feedback.model_dump(mode="json"),
             "workspace_files": _read_target_files(workspace, task.target_files),
-            "counterfactual_priming": self.gateway.counterfactual_priming_prompt(
-                belief.belief_id,
-                "Revise the faulty hypothesis only as needed to regenerate affected local actions.",
-                {"target_files": task.target_files, "target_symbol": task.target_symbol},
-            ),
-            "risk_guidance": (
-                "If the belief responsibility is 'speculative_hypothesis', set risk to 'low'. "
-                "If the belief responsibility is 'explicit_driver', set risk to 'medium' or 'high' "
-                "and include required_checks."
-            ),
             "allowed_values": {
                 "action_type": ["code_edit"],
                 "risk": ["low", "medium", "high"],
@@ -182,8 +173,23 @@ class ModelBackedExecutor:
                 "supported_by_beliefs must include the provided belief_id. Do not include markdown."
             ),
         }
+
+        volatile_prompt: dict[str, Any] = {
+            "belief": belief.model_dump(mode="json"),
+            "feedback": feedback.model_dump(mode="json"),
+            "counterfactual_priming": self.gateway.counterfactual_priming_prompt(
+                belief.belief_id,
+                "Revise the faulty hypothesis only as needed to regenerate affected local actions.",
+                {"target_files": task.target_files, "target_symbol": task.target_symbol},
+            ),
+            "risk_guidance": (
+                "If the belief responsibility is 'speculative_hypothesis', set risk to 'low'. "
+                "If the belief responsibility is 'explicit_driver', set risk to 'medium' or 'high' "
+                "and include required_checks."
+            ),
+        }
         if fig_context:
-            prompt["fig_context"] = fig_context
+            volatile_prompt["fig_context"] = fig_context
 
         try:
             action, response = self.gateway.complete_structured(
@@ -191,7 +197,8 @@ class ModelBackedExecutor:
                 self.role_config,
                 [
                     ChatMessage(role="system", content=EXECUTOR_SYSTEM),
-                    ChatMessage(role="user", content=json.dumps(prompt, ensure_ascii=False)),
+                    ChatMessage(role="user", content=json.dumps(stable_prompt, ensure_ascii=False)),
+                    ChatMessage(role="user", content=json.dumps(volatile_prompt, ensure_ascii=False)),
                 ],
                 ActionProposal,
             )

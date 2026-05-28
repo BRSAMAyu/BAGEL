@@ -68,10 +68,60 @@ class ToolAugmentedExecutor:
                     intent="Deterministic default patch",
                     expected_effect="None",
                     supported_by_beliefs=[belief.belief_id],
-                    patch="",
+                    patch=" ",
                 )
 
         for call_idx in range(max_tool_calls):
+            # Dynamic Sliding-Window Context Trimming/Compression
+            history_str = memory.format_history_for_model()
+            # If history grows beyond ~50k tokens (approx 200,000 characters) and has at least 3 steps, compress early steps
+            if len(history_str) > 200000 and len(memory.steps) >= 3:
+                try:
+                    steps_to_compress = memory.steps[:-2]
+                    steps_to_keep = memory.steps[-2:]
+                    
+                    early_history_text = ""
+                    for idx, step in enumerate(steps_to_compress):
+                        early_history_text += (
+                            f"=== Step {idx+1} ===\n"
+                            f"Thought: {step['thought']}\n"
+                            f"Tool: {step['tool']}({step['args']})\n"
+                            f"Status: {'Success' if step['success'] else 'Failure'}\n"
+                            f"Output: {step['output']}\n\n"
+                        )
+                    
+                    summary_prompt = (
+                        f"Summarize the following tool execution history of a coding agent. "
+                        f"Specify what findings were uncovered, what files were viewed/modified, and what results were observed. "
+                        f"Keep it concise but preserve all vital landmarks and filenames:\n\n"
+                        f"{early_history_text}"
+                    )
+                    
+                    summary_text, _ = self.gateway.complete_structured(
+                        "executor",
+                        self.role_config,
+                        [
+                            ChatMessage(role="system", content="You are a helpful assistant that summarizes history to save context window space."),
+                            ChatMessage(role="user", content=summary_prompt),
+                        ],
+                        str,
+                    )
+                    
+                    memory.steps = [
+                        {
+                            "thought": "Summarization of early tool execution steps to free up context window.",
+                            "tool": "history_summary",
+                            "args": {"steps_compressed": len(steps_to_compress)},
+                            "output": summary_text,
+                            "success": True,
+                        }
+                    ] + steps_to_keep
+                except Exception:
+                    # Fallback to deterministic compression by truncating old outputs
+                    for step in memory.steps[:-2]:
+                        if isinstance(step.get("output"), str) and len(step["output"]) > 500:
+                            step["output"] = step["output"][:500] + "\n... [Output truncated to preserve context budget] ..."
+
             context = context_manager.get_context_for_model("patch_generation")
 
             prompt = {
@@ -114,7 +164,30 @@ class ToolAugmentedExecutor:
                     )
                     continue
 
-                tool_res = target_tool.run(workspace, decision.args)
+                # Intercept and validate file path arguments against workspace boundary
+                path_keys = ["path", "file", "filepath", "src", "dest", "to"]
+                escaped_path = False
+                escaped_path_val = ""
+                for pkey in path_keys:
+                    pvalue = decision.args.get(pkey)
+                    if isinstance(pvalue, str) and pvalue:
+                        from bagel.aci.tool_base import validate_path_in_workspace
+                        resolved = validate_path_in_workspace(workspace, pvalue)
+                        if resolved is None:
+                            escaped_path = True
+                            escaped_path_val = pvalue
+                            break
+
+                if escaped_path:
+                    from bagel.aci.tool_base import ToolResult
+                    tool_res = ToolResult(
+                        success=False,
+                        output="",
+                        error=f"Security error: path '{escaped_path_val}' escapes the workspace boundary."
+                    )
+                else:
+                    tool_res = target_tool.run(workspace, decision.args)
+
                 if decision.tool == "view" and tool_res.success:
                     file_path = decision.args.get("path")
                     if file_path:
@@ -156,7 +229,7 @@ class ToolAugmentedExecutor:
                         intent=f"Execution error fallback: {exc}",
                         expected_effect="None",
                         supported_by_beliefs=[belief.belief_id],
-                        patch="",
+                        patch=" ",
                     )
 
         # Max tool calls reached
@@ -176,5 +249,5 @@ class ToolAugmentedExecutor:
             intent="Tool use calls exhausted limit",
             expected_effect="None",
             supported_by_beliefs=[belief.belief_id],
-            patch="",
+            patch=" ",
         )

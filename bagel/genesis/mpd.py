@@ -261,16 +261,20 @@ class MasterProgressDocument:
                 lines.append(f"- Commit: `{phase.commit_sha[:8]}`")
             lines.append("")
 
-        all_phase_ids = [p.id for p in (self.completed_phases + self.skipped_phases + self.failed_phases)]
+        all_phase_ids = [p.id for p in self.completed_phases]
         if all_phase_ids:
             lines.append(f"## Completed Phases: {', '.join(all_phase_ids)}")
             for p in self.completed_phases:
                 dur = f"{p.duration_seconds:.1f}s" if p.duration_seconds else "n/a"
                 lines.append(f"- [{p.name}] commit={p.commit_sha[:8] if p.commit_sha else 'n/a'} duration={dur}")
-            if self.skipped_phases:
-                lines.append("**Skipped:** " + ", ".join(p.name for p in self.skipped_phases))
-            if self.failed_phases:
-                lines.append("**Failed:** " + ", ".join(p.name for p in self.failed_phases))
+            lines.append("")
+        if self.skipped_phases:
+            skip_ids = [p.id for p in self.skipped_phases]
+            lines.append(f"## Skipped Phases: {', '.join(skip_ids)}")
+            lines.append("")
+        if self.failed_phases:
+            fail_ids = [p.id for p in self.failed_phases]
+            lines.append(f"## Failed Phases: {', '.join(fail_ids)}")
             lines.append("")
 
         if self.current_slice or self.completed_slices:
@@ -316,16 +320,28 @@ class MasterProgressDocument:
 
     def _parse_markdown(self, content: str) -> None:
         """Parse a .bagel/progress.md back into this MPD object."""
+        import re
         lines = content.splitlines()
         i = 0
+        in_completed_section = False
+        in_blocking_section = False
+        in_next_steps = False
+        in_key_files = False
+
         while i < len(lines):
             line = lines[i].strip()
+            in_completed_section = False
+            in_blocking_section = False
+            in_next_steps = False
+            in_key_files = False
+
             if line.startswith("## Mission Type:"):
                 self.mission_type = line.split(":", 1)[1].strip()
+
             elif line.startswith("## Product:"):
                 self.product_name = line.split(":", 1)[1].strip()
+
             elif line.startswith("## Vision"):
-                # Collect vision text (until next ##)
                 vision_lines = []
                 i += 1
                 while i < len(lines) and not lines[i].strip().startswith("## "):
@@ -333,8 +349,26 @@ class MasterProgressDocument:
                     i += 1
                 self.vision = "\n".join(vision_lines).strip()
                 continue
+
             elif line.startswith("## Current Phase:"):
-                # Parse current phase
+                # Parse phase header: "## Current Phase: ◐ Phase Name (phase_id)"
+                phase_name_match = re.search(r'\)\s*(.+)\s*\(([^)]+)\)\s*$', line)
+                if not phase_name_match:
+                    # Try alternate format: "## Current Phase: Phase Name (phase_id)"
+                    paren_idx = line.rfind("(")
+                    if paren_idx > 0:
+                        phase_id = line[paren_idx+1:].rstrip(")")
+                        phase_name = line[line.index(":")+1:paren_idx].strip()
+                        # Strip status icon prefix
+                        for icon in ["○", "◐", "●", "⊘", "✕"]:
+                            phase_name = phase_name.replace(icon, "").strip()
+                    else:
+                        phase_id = ""
+                        phase_name = line.split(":", 1)[1].strip() if ":" in line else ""
+                else:
+                    phase_name = phase_name_match.group(1)
+                    phase_id = phase_name_match.group(2)
+
                 status = "pending"
                 started = 0.0
                 commit = ""
@@ -343,7 +377,141 @@ class MasterProgressDocument:
                     sl = lines[i].strip()
                     if sl.startswith("- Status:"):
                         status = sl.split(":", 1)[1].strip()
+                    elif sl.startswith("- Commit:"):
+                        commit = sl.split("`")[1] if "`" in sl else ""
+                    i += 1
+                if phase_id and status:
+                    try:
+                        ps = PhaseStatus(status)
+                        self.current_phase = PhaseSnapshot(
+                            id=phase_id,
+                            name=phase_name,
+                            status=ps,
+                            commit_sha=commit,
+                        )
+                    except ValueError:
+                        pass
+                continue
+
+            elif line.startswith("## Completed Phases:"):
+                # Parse: "## Completed Phases: id1, id2, id3"
+                phase_ids_str = line.split(":", 1)[1].strip()
+                phase_ids = [pid.strip() for pid in phase_ids_str.split(",") if pid.strip()]
+                # Now parse following lines for details
+                i += 1
+                phase_details: dict[str, dict] = {}
+                detail_idx = 0
+
+                while i < len(lines) and not lines[i].strip().startswith("## "):
+                    sl = lines[i].strip()
+                    # Parse: "- [Phase Name] commit=abc123 duration=5.2s"
+                    if sl.startswith("- ["):
+                        match = re.match(r'-\s*\[([^\]]+)\]\s*commit=(\S+)\s*duration=(.+)', sl)
+                        if match:
+                            p_name = match.group(1)
+                            p_commit = match.group(2)
+                            p_dur_str = match.group(3)
+                            dur = 0.0
+                            try:
+                                dur = float(p_dur_str.rstrip("s"))
+                            except ValueError:
+                                pass
+                            # Match to phase ID by position
+                            if detail_idx < len(phase_ids):
+                                phase_details[phase_ids[detail_idx]] = {"name": p_name, "commit": p_commit, "duration": dur}
+                                detail_idx += 1
+                    i += 1
+
+                # Reconstruct completed PhaseSnapshot objects
+                for pid in phase_ids:
+                    detail = phase_details.get(pid, {})
+                    self.completed_phases.append(PhaseSnapshot(
+                        id=pid,
+                        name=detail.get("name", pid),
+                        status=PhaseStatus.COMPLETED,
+                        commit_sha=detail.get("commit", ""),
+                        duration_seconds=detail.get("duration", 0.0),
+                    ))
+                continue
+
+            elif line.startswith("## Skipped Phases:"):
+                phase_ids_str = line.split(":", 1)[1].strip()
+                skip_ids = [pid.strip() for pid in phase_ids_str.split(",") if pid.strip()]
+                for sid in skip_ids:
+                    self.skipped_phases.append(PhaseSnapshot(
+                        id=sid,
+                        name=sid,
+                        status=PhaseStatus.SKIPPED,
+                    ))
+                i += 1
+                continue
+
+            elif line.startswith("## Failed Phases:"):
+                phase_ids_str = line.split(":", 1)[1].strip()
+                fail_ids = [pid.strip() for pid in phase_ids_str.split(",") if pid.strip()]
+                for fid in fail_ids:
+                    self.failed_phases.append(PhaseSnapshot(
+                        id=fid,
+                        name=fid,
+                        status=PhaseStatus.FAILED,
+                    ))
+                i += 1
+                continue
+
+            elif line.startswith("## Blocking Issues"):
+                i += 1
+                while i < len(lines) and not lines[i].strip().startswith("## "):
+                    sl = lines[i].strip()
+                    if sl.startswith("- "):
+                        issue_text = sl[2:].strip()
+                        if issue_text.startswith("⚠️ "):
+                            issue_text = issue_text[2:].strip()
+                        self.blocking_issues.append(issue_text)
                     i += 1
                 continue
+
+            elif line.startswith("## Cost So Far:"):
+                # Parse: "## Cost So Far: $2.5000"
+                cost_str = line.split("$", 1)[-1].strip() if "$" in line else "0"
+                try:
+                    total = float(cost_str)
+                except ValueError:
+                    total = 0.0
+                by_role: dict[str, float] = {}
+                i += 1
+                while i < len(lines) and not lines[i].strip().startswith("## "):
+                    sl = lines[i].strip()
+                    if sl.startswith("- ") and "$" in sl:
+                        # Parse: "  - executor: $2.0000"
+                        role_match = re.match(r'-\s*(\w+):\s*\$([0-9.]+)', sl)
+                        if role_match:
+                            by_role[role_match.group(1)] = float(role_match.group(2))
+                    i += 1
+                self.cost = CostSnapshot(total_usd=total, by_role=by_role)
+                continue
+
+            elif line.startswith("## Next Steps"):
+                self.next_steps = []
+                i += 1
+                while i < len(lines) and not lines[i].strip().startswith("## "):
+                    sl = lines[i].strip()
+                    if sl.startswith("- "):
+                        self.next_steps.append(sl[2:].strip())
+                    i += 1
+                continue
+
+            elif line.startswith("## Key Files Modified"):
+                self.key_files_modified = []
+                i += 1
+                while i < len(lines) and not lines[i].strip().startswith("## "):
+                    sl = lines[i].strip()
+                    if sl.startswith("- `") and sl.endswith("`"):
+                        self.key_files_modified.append(sl[3:-1])
+                    i += 1
+                continue
+
+            elif line.startswith("## Last Updated:"):
+                pass  # timestamp; we update below
+
             i += 1
         self.updated_at = time.time()

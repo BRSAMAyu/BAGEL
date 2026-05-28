@@ -1,0 +1,15 @@
+
+```diff
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -4,5 +4,8 @@ def target(routes, path):
+     """Match a request path against registered routes."""
+     for route in routes:
+-        if path == route:
++        # Normalize paths by removing trailing slashes for matching
++        normalized_path = path.rstrip('/')
++        normalized_route = route.rstrip('/')
++        if normalized_path == normalized_route:
+             return route
+     return None
+```

@@ -1,0 +1,16 @@
+```diff
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -1,2 +1,10 @@
+ def target(batch):
+-    return [row[0] + row[1] for row in batch]
++    result = []
++    for row in batch:
++        if len(row) >= 2:
++            result.append(row[0] + row[1])
++        elif len(row) == 1:
++            result.append(row[0])
++        else:
++            result.append(0)
++    return result
+```

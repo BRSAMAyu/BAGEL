@@ -1,0 +1,11 @@
+```diff
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -4,5 +4,5 @@ def target(data, status=200):
+     """Create a JSON response tuple (body, status, headers)."""
+     import json
+     body = json.dumps(data)
+-    headers = {"Content-Type": "text/html"}
++    headers = {"Content-Type": "application/json"}
+     return (body, status, headers)
+```

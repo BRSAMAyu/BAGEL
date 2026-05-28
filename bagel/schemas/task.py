@@ -18,6 +18,7 @@ class CodingTask(StrictBaseModel):
     target_symbol: str | None = None
     success_pattern: str | None = None
     metadata: dict[str, Any] = {}
+    base_commit: str | None = None
 
 
 class RepoMetadata(StrictBaseModel):
