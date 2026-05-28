@@ -47,6 +47,8 @@ class OllamaProvider:
             raise RuntimeError(
                 f"Ollama API request failed (is Ollama running?): {exc.reason}"
             ) from exc
+        except TimeoutError as exc:
+            raise RuntimeError(f"Ollama API request timed out after {config.timeout_seconds}s") from exc
 
         content = raw.get("message", {}).get("content", "")
         return ChatCompletion(

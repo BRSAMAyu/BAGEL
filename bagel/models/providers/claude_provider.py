@@ -60,6 +60,8 @@ class ClaudeProvider:
             raise RuntimeError(f"Claude API HTTP {exc.code}: {body[:1000]}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"Claude API request failed: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise RuntimeError(f"Claude API request timed out after {config.timeout_seconds}s") from exc
 
         content_blocks = raw.get("content") or []
         content = "\n".join(

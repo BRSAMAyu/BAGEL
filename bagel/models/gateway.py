@@ -251,6 +251,8 @@ class MiniMaxProvider:
             raise RuntimeError(f"MiniMax API HTTP {exc.code}: {body[:1000]}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"MiniMax API request failed: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise RuntimeError(f"MiniMax API request timed out after {config.timeout_seconds}s") from exc
         base_resp = raw.get("base_resp") or {}
         if base_resp.get("status_code") not in (None, 0):
             raise RuntimeError(f"MiniMax API error {base_resp.get('status_code')}: {base_resp.get('status_msg')}")
@@ -301,6 +303,8 @@ class GLMProvider:
             raise RuntimeError(f"GLM API HTTP {exc.code}: {body[:1000]}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"GLM API request failed: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise RuntimeError(f"GLM API request timed out after {config.timeout_seconds}s") from exc
         choices = raw.get("choices") or []
         if not choices:
             raise RuntimeError("GLM API returned no choices")

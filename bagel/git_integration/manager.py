@@ -76,10 +76,15 @@ class GitManager:
         return commits
 
     def _run(self, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
+        result = subprocess.run(
             ["git", *args],
             cwd=self._workspace,
             text=True,
             capture_output=True,
             timeout=30,
         )
+        if check and result.returncode != 0:
+            raise subprocess.CalledProcessError(
+                result.returncode, ["git", *args], result.stdout, result.stderr
+            )
+        return result

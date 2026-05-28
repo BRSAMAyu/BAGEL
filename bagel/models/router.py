@@ -87,14 +87,13 @@ class ModelRouter:
         return None
 
     def _make_decision(self, tier: str, risk: float, reason: str) -> RoutingDecision:
-        # Map tier to model config
         tier_to_role = {
-            "fast": "executor",        # Default executor (MiniMax-M2.7)
-            "medium": "executor",
-            "strong": "executor",
+            "fast": "executor",           # MiniMax-M2.7 / Haiku
+            "medium": "primary_auditor",  # glm-5.1 / Sonnet
+            "strong": "adversarial_auditor",  # Opus / strongest available
         }
         role = tier_to_role.get(tier, "executor")
-        model_config = self._models.get(role)
+        model_config = self._models.get(role) or self._models.get("executor")
         return RoutingDecision(
             tier=tier,
             risk_score=risk,

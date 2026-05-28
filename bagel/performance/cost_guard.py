@@ -62,7 +62,7 @@ class CostGuard:
             return CostAction.PAUSE
         if self._daily_spend > self.daily_limit:
             return CostAction.PAUSE
-        if self._task_history and self._task_spend > self.anomaly_threshold * self._task_history_mean():
+        if self._task_history and self._task_history_mean() > 0 and self._task_spend > self.anomaly_threshold * self._task_history_mean():
             return CostAction.WARN
         return CostAction.CONTINUE
 

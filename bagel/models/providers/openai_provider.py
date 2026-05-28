@@ -64,6 +64,8 @@ class OpenAIProvider:
             raise RuntimeError(f"OpenAI API HTTP {exc.code}: {body[:1000]}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"OpenAI API request failed: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise RuntimeError(f"OpenAI API request timed out after {config.timeout_seconds}s") from exc
 
         choices = raw.get("choices") or []
         if not choices:
