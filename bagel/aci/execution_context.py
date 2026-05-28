@@ -36,6 +36,18 @@ class ExecutionContext:
         run_id: str = "",
         permission_checker: PermissionChecker | None = None,
     ) -> ExecutionContext:
+        # Auto-create ToolPolicyEngine from .bagel/policy.yaml if present,
+        # unless the caller already supplied a permission_checker.
+        if permission_checker is None:
+            policy_yaml = workspace / ".bagel" / "policy.yaml"
+            if policy_yaml.exists():
+                try:
+                    from bagel.security.tool_policy import ToolPolicyEngine
+                    engine = ToolPolicyEngine.from_workspace(workspace)
+                    permission_checker = engine
+                except Exception:
+                    pass  # fallback: no checker
+
         return cls(
             session_id=run_id,
             run_id=run_id,
