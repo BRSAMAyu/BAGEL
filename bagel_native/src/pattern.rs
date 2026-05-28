@@ -7,12 +7,21 @@ use pyo3::prelude::*;
 #[pyclass]
 #[derive(Clone)]
 pub struct PermissionRule {
-    #[pyo3(get)]
+    #[pyo3(get, set)]
     pub tool: String,
-    #[pyo3(get)]
+    #[pyo3(get, set)]
     pub pattern: String,
-    #[pyo3(get)]
+    #[pyo3(get, set)]
     pub action: String, // "allow", "deny", "ask", "shadow"
+}
+
+#[pymethods]
+impl PermissionRule {
+    #[new]
+    #[pyo3(signature = (tool="*".into(), pattern="**".into(), action="ask".into()))]
+    fn new(tool: String, pattern: String, action: String) -> Self {
+        Self { tool, pattern, action }
+    }
 }
 
 /// Fast pattern matcher for permission verification.

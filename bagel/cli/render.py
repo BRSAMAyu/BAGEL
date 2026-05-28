@@ -131,24 +131,36 @@ class PatternMatcher:
     """High-speed permission pattern matching. Uses native if available."""
 
     def __init__(self, rules: list[dict] | None = None) -> None:
+        self._native = None
         if HAS_NATIVE and rules:
-            native_rules = []
-            for r in rules:
-                nr = bagel_native.PermissionRule()
-                nr.tool = r.get("tool", "*")
-                nr.pattern = r.get("pattern", "**")
-                nr.action = r.get("action", "ask")
-                native_rules.append(nr)
-            self._native = bagel_native.PatternMatcher(native_rules)
-        else:
-            self._native = None
+            try:
+                native_rules = []
+                for r in rules:
+                    nr = bagel_native.PermissionRule(
+                        tool=r.get("tool", "*"),
+                        pattern=r.get("pattern", "**"),
+                        action=r.get("action", "ask"),
+                    )
+                    native_rules.append(nr)
+                self._native = bagel_native.PatternMatcher(native_rules)
+            except Exception:
+                self._native = None
         self._rules = rules or []
 
     def verify(self, tool: str, path: str) -> str:
         if self._native:
             return self._native.verify(tool, path)
-        # Fallback: simple matching
+        # Fallback: proper path + tool matching
+        import fnmatch
         for rule in self._rules:
-            if rule.get("tool", "*") in ("*", tool, f"*{tool}*"):
-                return rule.get("action", "ask")
+            r_tool = rule.get("tool", "*")
+            r_pattern = rule.get("pattern", "**")
+            r_action = rule.get("action", "ask")
+            # Check tool match
+            if r_tool not in ("*", "**") and not fnmatch.fnmatch(tool, r_tool):
+                continue
+            # Check path match
+            if r_pattern not in ("*", "**") and not fnmatch.fnmatch(path, r_pattern):
+                continue
+            return r_action
         return "ask"
