@@ -339,8 +339,9 @@ class WorkspaceManager:
 
     def _run_cmd(self, command: str, cwd: Path) -> subprocess.CompletedProcess[str]:
         """Run a shell command and return the completed process."""
+        import shlex
         return subprocess.run(
-            command,
+            shlex.split(command),
             cwd=cwd,
             text=True,
             capture_output=True,
@@ -359,6 +360,10 @@ class WorkspaceManager:
         return self.commit_snapshot(workspace, f"bagel checkpoint: {label}")
 
     def restore_checkpoint(self, workspace: Path, commit_hash: str) -> None:
+        # Validate the commit hash exists in this repository before destructive reset
+        result = self._run_git(workspace, ["cat-file", "-t", commit_hash], check=False)
+        if result.returncode != 0 or "commit" not in (result.stdout or "").strip():
+            raise ValueError(f"Invalid or unknown commit hash: {commit_hash}")
         self._run_git(workspace, ["reset", "--hard", commit_hash])
         self._run_git(workspace, ["clean", "-fd"])
 

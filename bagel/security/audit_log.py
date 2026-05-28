@@ -35,11 +35,18 @@ class AuditEntry:
 
 
 class AuditLog:
-    """Structured audit log for all agent actions."""
+    """Structured audit log for all agent actions.
+
+    Auto-flushes to disk when in-memory entries exceed _max_in_memory,
+    preventing unbounded memory growth during long runs.
+    """
+
+    _max_in_memory = 10_000
 
     def __init__(self, log_dir: Path | None = None) -> None:
         self._entries: list[AuditEntry] = []
         self._log_dir = log_dir
+        self._flushed_count = 0
         if log_dir:
             log_dir.mkdir(parents=True, exist_ok=True)
 
@@ -61,7 +68,21 @@ class AuditLog:
             approved=approved,
         )
         self._entries.append(entry)
+        # Auto-flush when in-memory entries exceed limit
+        if len(self._entries) >= self._max_in_memory and self._log_dir:
+            self._auto_flush()
         return entry
+
+    def _auto_flush(self) -> None:
+        """Flush oldest entries to disk and trim from memory."""
+        if not self._log_dir:
+            return
+        path = self._log_dir / "audit_autoflush.jsonl"
+        with open(path, "a", encoding="utf-8") as f:
+            for entry in self._entries[:self._max_in_memory // 2]:
+                f.write(json.dumps(entry.to_dict()) + "\n")
+        self._flushed_count += len(self._entries[:self._max_in_memory // 2])
+        self._entries = self._entries[self._max_in_memory // 2:]
 
     def query(
         self,

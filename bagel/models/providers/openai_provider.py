@@ -60,8 +60,8 @@ class OpenAIProvider:
             with urllib.request.urlopen(request, timeout=config.timeout_seconds) as response:
                 raw = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"OpenAI API HTTP {exc.code}: {body[:1000]}") from exc
+            body = exc.read().decode("utf-8", errors="replace")[:200]
+            raise RuntimeError(f"OpenAI API HTTP {exc.code}: {body}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"OpenAI API request failed: {exc.reason}") from exc
         except TimeoutError as exc:

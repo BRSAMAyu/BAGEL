@@ -114,6 +114,8 @@ ROLE_DEFAULT_PROMPTS: dict[str, str] = {
 class RunCostLedger:
     """Accumulates token usage and cost across all model calls in a run."""
 
+    _MAX_ENTRIES = 10_000
+
     def __init__(self) -> None:
         self.entries: list[dict[str, Any]] = []
 
@@ -134,6 +136,8 @@ class RunCostLedger:
             "cost_usd": cost_usd,
             "latency_ms": latency_ms,
         })
+        if len(self.entries) > self._MAX_ENTRIES:
+            self.entries = self.entries[-self._MAX_ENTRIES:]
 
     @property
     def total_cost(self) -> float:
@@ -248,7 +252,7 @@ class MiniMaxProvider:
                 raw = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"MiniMax API HTTP {exc.code}: {body[:1000]}") from exc
+            raise RuntimeError(f"MiniMax API HTTP {exc.code}: {body[:200]}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"MiniMax API request failed: {exc.reason}") from exc
         except TimeoutError as exc:
@@ -300,7 +304,7 @@ class GLMProvider:
                 raw = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"GLM API HTTP {exc.code}: {body[:1000]}") from exc
+            raise RuntimeError(f"GLM API HTTP {exc.code}: {body[:200]}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"GLM API request failed: {exc.reason}") from exc
         except TimeoutError as exc:

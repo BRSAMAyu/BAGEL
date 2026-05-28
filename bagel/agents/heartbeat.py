@@ -95,6 +95,9 @@ class HeartbeatEmitter:
         body = event.message
         if event.cost_usd > 0:
             body += f" (${event.cost_usd:.3f})"
+        # Sanitize title and body to prevent AppleScript injection
+        body = body.replace("\\", "\\\\").replace('"', '\\"')
+        title = title.replace("\\", "\\\\").replace('"', '\\"')
         try:
             subprocess.run(
                 [

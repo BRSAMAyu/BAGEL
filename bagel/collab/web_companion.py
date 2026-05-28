@@ -78,9 +78,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     const d = JSON.parse(e.data);
     document.getElementById("status").textContent =
       d.mode + " | " + d.model + " | " + d.iteration + "/" + d.max_iterations;
-    document.getElementById("metrics").innerHTML =
-      '<span class="metric">Tokens: <span class="value">' + d.tokens_used + '</span></span>' +
-      '<span class="metric">Cost: <span class="value">$' + d.cost_usd + '</span></span>';
+    document.getElementById("metrics").textContent =
+      "Tokens: " + d.tokens_used + "  |  Cost: $" + d.cost_usd;
     document.getElementById("log").textContent = d.log.map(l => l.time + " " + l.msg).join("\\n");
   }};
   ws.onclose = () => {{ document.getElementById("status").textContent = "Disconnected"; }};
@@ -109,7 +108,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
             auth = self.headers.get("Authorization", "")
             if auth.startswith("Bearer "):
                 token = auth[7:]
-        if not token or token != self.auth_token:
+        if not token or not secrets.compare_digest(token, self.auth_token):
             self.send_response(401)
             self.send_header("Content-Type", "text/plain")
             self.end_headers()

@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from bagel.aci.tool_base import Tool, ToolResult
+from bagel.aci.tool_base import Tool, ToolResult, validate_path_in_workspace
 
 
 class EditValidator:
@@ -47,7 +47,9 @@ class StrReplaceTool(Tool):
         if not path_str or old_str is None or new_str is None:
             return ToolResult(False, "", error="Arguments 'path', 'old_str', and 'new_str' are all required.")
 
-        file_path = workspace / path_str
+        file_path = validate_path_in_workspace(workspace, path_str)
+        if file_path is None:
+            return ToolResult(False, "", error=f"Path escapes workspace: {path_str}")
         if not file_path.exists() or not file_path.is_file():
             return ToolResult(False, "", error=f"File not found: {path_str}")
 
@@ -133,7 +135,9 @@ class InsertTool(Tool):
                 False, "", error="Arguments 'path', 'after_line', and 'new_str' are all required."
             )
 
-        file_path = workspace / path_str
+        file_path = validate_path_in_workspace(workspace, path_str)
+        if file_path is None:
+            return ToolResult(False, "", error=f"Path escapes workspace: {path_str}")
         if not file_path.exists() or not file_path.is_file():
             return ToolResult(False, "", error=f"File not found: {path_str}")
 

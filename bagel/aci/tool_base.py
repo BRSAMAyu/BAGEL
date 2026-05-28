@@ -29,6 +29,21 @@ class ToolResult:
         }
 
 
+def validate_path_in_workspace(workspace: Path, path_str: str) -> Path | None:
+    """Validate that a path resolves within the workspace boundary.
+
+    Returns the resolved path if safe, or None if the path escapes the workspace.
+    Prevents path traversal attacks (e.g. '../../../etc/passwd').
+    """
+    workspace_root = workspace.resolve()
+    target = (workspace / path_str).resolve()
+    try:
+        target.relative_to(workspace_root)
+    except ValueError:
+        return None
+    return target
+
+
 class Tool(ABC):
     """Abstract base class for all Agent-Computer Interface (ACI) tools."""
 

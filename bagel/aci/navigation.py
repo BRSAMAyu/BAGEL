@@ -4,7 +4,7 @@ import fnmatch
 from pathlib import Path
 from typing import Any
 
-from bagel.aci.tool_base import Tool, ToolResult
+from bagel.aci.tool_base import Tool, ToolResult, validate_path_in_workspace
 
 
 class ViewFileTool(Tool):
@@ -22,7 +22,9 @@ class ViewFileTool(Tool):
         if not path_str:
             return ToolResult(False, "", error="Argument 'path' is required.")
 
-        file_path = workspace / path_str
+        file_path = validate_path_in_workspace(workspace, path_str)
+        if file_path is None:
+            return ToolResult(False, "", error=f"Path escapes workspace: {path_str}")
         if not file_path.exists() or not file_path.is_file():
             return ToolResult(False, "", error=f"File not found: {path_str}")
 
@@ -45,7 +47,6 @@ class ViewFileTool(Tool):
             if not isinstance(end_line, int) or end_line < start_line:
                 end_line = start_line + 99
 
-        # Ensure indices are in range
         start_idx = max(0, start_line - 1)
         end_idx = min(total_lines, end_line)
 
@@ -54,7 +55,6 @@ class ViewFileTool(Tool):
             output_lines.append(f"[{start_idx} more lines above]")
 
         for idx in range(start_idx, end_idx):
-            # 1-based line number
             output_lines.append(f"{idx + 1}: {lines[idx]}")
 
         if end_idx < total_lines:
@@ -90,7 +90,6 @@ class SearchDirTool(Tool):
 
         results = []
         try:
-            # Walk directory
             for path in sorted(workspace.rglob("*")):
                 if path.is_file() and ".git" not in path.parts and "__pycache__" not in path.parts:
                     try:
@@ -100,12 +99,10 @@ class SearchDirTool(Tool):
                             rel_path = str(path.relative_to(workspace))
                             results.append((rel_path, count))
                     except Exception:
-                        # Skip binary/unreadable files silently
                         continue
         except Exception as e:
             return ToolResult(False, "", error=f"Directory search failed: {e}")
 
-        # Sort by match count descending
         results.sort(key=lambda x: x[1], reverse=True)
 
         if not results:
@@ -146,7 +143,9 @@ class SearchFileTool(Tool):
         if not path_str or not pattern:
             return ToolResult(False, "", error="Arguments 'path' and 'pattern' are both required.")
 
-        file_path = workspace / path_str
+        file_path = validate_path_in_workspace(workspace, path_str)
+        if file_path is None:
+            return ToolResult(False, "", error=f"Path escapes workspace: {path_str}")
         if not file_path.exists() or not file_path.is_file():
             return ToolResult(False, "", error=f"File not found: {path_str}")
 
@@ -194,7 +193,6 @@ class FindFileTool(Tool):
             for path in sorted(workspace.rglob("*")):
                 if path.is_file() and ".git" not in path.parts and "__pycache__" not in path.parts:
                     rel_path = str(path.relative_to(workspace))
-                    # Match only the filename or full relative path
                     if fnmatch.fnmatch(path.name, pattern) or fnmatch.fnmatch(rel_path, pattern):
                         matched_files.append(rel_path)
         except Exception as e:
