@@ -58,9 +58,23 @@ class BaseSandbox:
         except subprocess.TimeoutExpired:
             return SandboxResult(exit_code=-1, stdout="", stderr="Timeout", timed_out=True)
 
+    # Secrets/credentials that should never leak into sandbox
+    _STRIPPED_ENV_PREFIXES = (
+        "AWS_", "GCP_", "AZURE_", "HEROKU_", "DOCKER_",
+        "SECRET", "TOKEN", "PASSWORD", "PRIVATE_KEY",
+        "DATABASE_URL", "REDIS_URL", "MONGO",
+    )
+
     def _build_env(self) -> dict[str, str]:
         env = dict(os.environ)
         env["SANDBOX"] = "1"
+        # Strip sensitive environment variables
+        keys_to_remove = [
+            k for k in env
+            if any(k.upper().startswith(p) for p in self._STRIPPED_ENV_PREFIXES)
+        ]
+        for k in keys_to_remove:
+            del env[k]
         if self._config.allow_network:
             env["SANDBOX_NETWORK_WHITELIST"] = ",".join(self._config.allow_network)
         else:

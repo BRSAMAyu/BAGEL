@@ -104,18 +104,22 @@ class TreeSitterIndex:
             self._file_symbols[rel] = symbols
 
     def find_references(self, symbol: str) -> list[Location]:
-        """Find all references to a symbol (text-based heuristic)."""
+        """Find all references to a symbol (word-boundary heuristic)."""
+        import re
+        pattern = re.compile(r"\b" + re.escape(symbol) + r"\b")
         results: list[Location] = []
         for py_file in self._root.rglob("*.py"):
             rel = str(py_file.relative_to(self._root))
+            if "__pycache__" in rel or ".venv" in rel:
+                continue
             try:
                 lines = py_file.read_text(encoding="utf-8").split("\n")
             except UnicodeDecodeError:
                 continue
             for i, line in enumerate(lines, 1):
-                if symbol in line:
-                    col = line.index(symbol)
-                    results.append(Location(file=rel, line=i, column=col))
+                m = pattern.search(line)
+                if m:
+                    results.append(Location(file=rel, line=i, column=m.start()))
         return results
 
     def get_callers(self, symbol: str) -> list[CallEdge]:
@@ -181,7 +185,13 @@ class LSPManager:
         thread.start()
 
     def _connect_lsp(self) -> None:
-        """Background: attempt to connect LSP servers."""
+        """Background: attempt to connect LSP servers.
+
+        NOTE: Full LSP initialization requires sending JSON-RPC initialize
+        and initialized messages. This stub only checks that the server
+        binary exists and starts. Real LSP integration would complete the
+        handshake before setting _lsp_ready = True.
+        """
         for lang in self._detected_languages:
             info = LANGUAGE_SERVERS.get(lang)
             if not info:
@@ -195,9 +205,11 @@ class LSPManager:
                     stderr=subprocess.PIPE,
                     cwd=self._root,
                 )
-                if self._lsp_process.poll() is None:
-                    self._lsp_ready = True
-                    return
+                # Server process started; LSP is NOT fully initialized yet.
+                # For now, we stay on Tree-sitter fallback. Setting _lsp_ready
+                # would require completing the LSP handshake (initialize + initialized).
+                # When full LSP protocol is implemented, set _lsp_ready here.
+                return
             except FileNotFoundError:
                 continue
 

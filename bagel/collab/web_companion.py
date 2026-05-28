@@ -94,10 +94,35 @@ class CompanionHandler(BaseHTTPRequestHandler):
     auth_token: str = ""
     state: CompanionState | None = None
 
+    def _check_auth(self) -> bool:
+        """Validate auth token from query parameter or header."""
+        token = None
+        # Check query param: /state?token=xxx
+        if "?" in self.path:
+            query = self.path.split("?", 1)[1]
+            for pair in query.split("&"):
+                if pair.startswith("token="):
+                    token = pair[6:]
+                    break
+        # Check Authorization header
+        if not token:
+            auth = self.headers.get("Authorization", "")
+            if auth.startswith("Bearer "):
+                token = auth[7:]
+        if not token or token != self.auth_token:
+            self.send_response(401)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"Unauthorized")
+            return False
+        return True
+
     def do_GET(self) -> None:
-        if self.path == "/":
+        if self.path == "/" or self.path.startswith("/?token="):
             self._serve_html()
         elif self.path.startswith("/state"):
+            if not self._check_auth():
+                return
             self._serve_state()
         else:
             self.send_error(404)
