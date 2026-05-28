@@ -1,0 +1,14 @@
+suite_id: devbench
+description: DevBench -- 22 repos, 4 languages, 5-stage Waterfall lifecycle
+sources:
+  - name: devbench_full
+    format: devbench_json
+    path: ../../benchmarks/devbench/tasks.json
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 5
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+output: runs/devbench_report.json

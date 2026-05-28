@@ -19,6 +19,10 @@ class CodingTask(StrictBaseModel):
     success_pattern: str | None = None
     metadata: dict[str, Any] = {}
     base_commit: str | None = None
+    multimodal_assets: dict[str, list[Path]] | None = None
+    benchmark_source: str | None = None
+    stage: str | None = None
+    evaluation_spec: dict[str, Any] | None = None
 
 
 class RepoMetadata(StrictBaseModel):

@@ -1,0 +1,15 @@
+suite_id: swebench_live_round1
+description: SWE-bench-Live Round 1 pilot with minimax - 5 tasks
+sources:
+  - name: swebench_live_pilot
+    format: swebench_live_jsonl
+    path: ../../benchmarks/swebench_live/tasks.jsonl
+    limit: 5
+agents:
+  - name: bagel_full_minimax
+    kind: bagel_full
+    budget_iterations: 3
+  - name: single_pass_minimax
+    kind: single_pass
+    budget_iterations: 1
+output: runs/swebench_live_round1_report.json

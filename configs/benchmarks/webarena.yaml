@@ -1,0 +1,11 @@
+suite_id: webarena
+description: WebArena -- 812 tasks for end-to-end web interaction validation
+sources:
+  - name: webarena_full
+    format: webarena_json
+    path: ../../benchmarks/webarena/tasks.json
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+output: runs/webarena_report.json

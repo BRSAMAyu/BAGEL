@@ -1,0 +1,12 @@
+suite_id: devbench_round1
+description: DevBench Round 1 pilot with minimax - implement stage only
+sources:
+  - name: devbench_pilot
+    format: devbench_json
+    path: ../../benchmarks/devbench/tasks.json
+    limit: 1
+agents:
+  - name: bagel_full_minimax
+    kind: bagel_full
+    budget_iterations: 3
+output: runs/devbench_round1_report.json

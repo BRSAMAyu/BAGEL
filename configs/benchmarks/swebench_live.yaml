@@ -1,0 +1,17 @@
+suite_id: swebench_live
+description: SWE-bench-Live -- contamination-free monthly-updated issue resolving
+sources:
+  - name: swebench_live_multilang
+    format: swebench_live_jsonl
+    path: ../../benchmarks/swebench_live/tasks.jsonl
+    dataset: SWE-bench-Live/MultiLang
+    split: full
+    start_month: "2025-06"
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 5
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+output: runs/swebench_live_report.json

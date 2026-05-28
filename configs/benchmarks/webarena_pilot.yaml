@@ -1,0 +1,12 @@
+suite_id: webarena_round1
+description: WebArena Round 1 pilot with minimax - 2 tasks
+sources:
+  - name: webarena_pilot
+    format: webarena_json
+    path: ../../benchmarks/webarena/tasks.json
+    limit: 2
+agents:
+  - name: bagel_full_minimax
+    kind: bagel_full
+    budget_iterations: 3
+output: runs/webarena_round1_report.json

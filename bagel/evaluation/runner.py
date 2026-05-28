@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import tempfile
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -10,8 +12,37 @@ from bagel.config.loader import BagelConfig
 from bagel.evaluation.baselines import BaselineRunner
 from bagel.evaluation.metrics import SameBudgetEnforcer, compute_metrics, summarize_results
 from bagel.evaluation.reports import write_aggregate_report, write_metrics_markdown
-from bagel.schemas.task import AgentConfig, CodingTask, ExperimentReport, ValidationReport, BridgeReport
+from bagel.schemas.task import AgentConfig, CodingTask, ExperimentReport, TaskResult, ValidationReport, BridgeReport
 from bagel.evaluation.statistics import bootstrap_ci, mcnemar_test, paired_win_loss_tie, cohens_d
+
+
+class _TimeoutError(Exception):
+    pass
+
+
+def _run_with_timeout(fn, timeout_seconds: int):
+    """Run *fn* with a wall-clock timeout. Returns result or raises _TimeoutError."""
+    import threading
+
+    result_container: list[Any] = []
+    error_container: list[BaseException] = []
+
+    def target():
+        try:
+            result_container.append(fn())
+        except BaseException as exc:
+            error_container.append(exc)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(timeout=timeout_seconds)
+
+    if thread.is_alive():
+        raise _TimeoutError(f"Run exceeded {timeout_seconds}s timeout")
+
+    if error_container:
+        raise error_container[0]
+    return result_container[0]
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -76,7 +107,32 @@ class ExperimentRunner:
                 if key in completed_keys:
                     continue
                 run_idx += 1
-                res = self.baselines.run(task, agent)
+                try:
+                    per_run_timeout = 600  # 10 minutes per task×agent run
+                    res = _run_with_timeout(
+                        lambda t=task, a=agent: self.baselines.run(t, a),
+                        timeout_seconds=per_run_timeout,
+                    )
+                except _TimeoutError:
+                    run_id_for_err = f"timeout_{task.task_id}_{agent.kind}"
+                    res = TaskResult(
+                        run_id=run_id_for_err,
+                        task_id=task.task_id,
+                        success=False,
+                        final_patch="",
+                        metrics={"baseline_kind": agent.kind, "timeout": True},
+                    )
+                    print(f"[{run_idx}/{total}] {task.task_id} / {agent.kind}: TIMEOUT after {per_run_timeout}s")
+                except Exception as exc:
+                    run_id_for_err = f"error_{task.task_id}_{agent.kind}"
+                    print(f"[{run_idx}/{total}] {task.task_id} / {agent.kind}: ERROR: {exc}")
+                    res = TaskResult(
+                        run_id=run_id_for_err,
+                        task_id=task.task_id,
+                        success=False,
+                        final_patch="",
+                        metrics={"baseline_kind": agent.kind, "error": str(exc)[:200]},
+                    )
                 results.append(res)
                 print(f"[{run_idx}/{total}] {task.task_id} / {agent.kind}: success={res.success}")
 

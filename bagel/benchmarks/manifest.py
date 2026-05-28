@@ -13,10 +13,23 @@ from bagel.schemas.task import AgentConfig, CodingTask
 
 class BenchmarkTaskSource(StrictBaseModel):
     name: str
-    format: Literal["bagel_json", "bagel_jsonl", "swebench_lite_jsonl"] = "bagel_json"
+    format: Literal[
+        "bagel_json",
+        "bagel_jsonl",
+        "swebench_lite_jsonl",
+        "realbench_jsonl",
+        "swebench_multimodal_jsonl",
+        "swebench_live_jsonl",
+        "devbench_json",
+        "webarena_json",
+    ] = "bagel_json"
     path: Path
     limit: int | None = None
     defaults: dict[str, Any] = Field(default_factory=dict)
+    dataset: str | None = None
+    split: str = "full"
+    start_month: str | None = None
+    end_month: str | None = None
 
 
 class BenchmarkSuiteSpec(StrictBaseModel):
@@ -47,6 +60,23 @@ def _load_source(source: BenchmarkTaskSource, base_dir: Path) -> list[CodingTask
         return [CodingTask.model_validate({**source.defaults, **json.loads(line)}) for line in source_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if source.format == "swebench_lite_jsonl":
         return [_swebench_to_task(json.loads(line), source.defaults) for line in source_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if source.format == "realbench_jsonl":
+        from bagel.benchmarks.loaders.realbench import load_realbench
+        return load_realbench(source_path, source.defaults, source.limit)
+    if source.format == "swebench_multimodal_jsonl":
+        from bagel.benchmarks.loaders.swebench_multi import load_swebench_multimodal
+        return load_swebench_multimodal(source_path, source.defaults, source.limit)
+    if source.format == "swebench_live_jsonl":
+        from bagel.benchmarks.loaders.swebench_live import load_swebench_live
+        return load_swebench_live(source_path, source.defaults, source.limit,
+                                  split=source.split, start_month=source.start_month,
+                                  end_month=source.end_month, dataset=source.dataset)
+    if source.format == "devbench_json":
+        from bagel.benchmarks.loaders.devbench import load_devbench
+        return load_devbench(source_path, source.defaults, source.limit)
+    if source.format == "webarena_json":
+        from bagel.benchmarks.loaders.webarena import load_webarena
+        return load_webarena(source_path, source.defaults, source.limit)
     raise ValueError(f"unsupported benchmark source format: {source.format}")
 
 

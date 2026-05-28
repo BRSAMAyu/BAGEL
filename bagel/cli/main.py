@@ -267,20 +267,45 @@ def bench(
     model_config: Path = typer.Option(Path("configs/bagel_full.yaml"), "--model-config", help="Path to BAGEL runtime/model config"),
     output: Path | None = typer.Option(None, "--output", help="Override manifest output path"),
     parallel: int = typer.Option(1, "--parallel", help="Number of parallel runners"),
+    benchmark: str | None = typer.Option(None, "--benchmark", help="Built-in benchmark: realbench|swebench_multi|swebench_live|devbench|webarena"),
+    split: str = typer.Option("full", "--split", help="Dataset split (swebench_live: full|lite|verified)"),
+    limit: int | None = typer.Option(None, "--limit", help="Max tasks to run"),
+    start_month: str | None = typer.Option(None, "--start-month", help="SWE-bench-Live start month (YYYY-MM)"),
+    end_month: str | None = typer.Option(None, "--end-month", help="SWE-bench-Live end month (YYYY-MM)"),
+    genesis_mode: bool = typer.Option(False, "--genesis", help="Run via Genesis pipeline (RealBench/DevBench)"),
 ) -> None:
     """Run a benchmark manifest with the same ExperimentRunner used by reports."""
     console = Console()
+
+    if benchmark:
+        builtin_path = Path("configs/benchmarks") / f"{benchmark}.yaml"
+        if builtin_path.exists():
+            config = builtin_path
+        else:
+            raise typer.BadParameter(f"unknown built-in benchmark: {benchmark}. Expected: realbench, swebench_multi, swebench_live, devbench, webarena")
+
     if not config.exists():
         raise typer.BadParameter(f"benchmark config not found: {config}")
     if parallel != 1:
         console.print("[yellow]Parallel execution is reserved for a future runner. Running sequentially for deterministic traces.[/yellow]")
 
     tasks, agents, manifest_output = load_benchmark_suite(config)
+
+    if genesis_mode and tasks:
+        from bagel.genesis.benchmarks import BENCHMARK_GENESIS_BRIDGES
+        for t in tasks:
+            bridge = BENCHMARK_GENESIS_BRIDGES.get(t.benchmark_source)
+            if bridge:
+                console.print(f"[cyan]Genesis bridge:[/cyan] {t.benchmark_source} → {t.task_id}")
+
     output_path = output or manifest_output
     if not tasks:
         raise typer.BadParameter(f"benchmark manifest has no tasks: {config}")
     if not agents:
         raise typer.BadParameter(f"benchmark manifest has no agents: {config}")
+
+    if limit:
+        tasks = tasks[:limit]
 
     cfg = load_config(model_config if model_config.exists() else None)
     report = ExperimentRunner(cfg).run_suite(tasks, agents, output_path)
