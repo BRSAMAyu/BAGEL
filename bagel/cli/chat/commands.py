@@ -79,3 +79,8 @@ def setup_default_commands(registry: SlashCommandRegistry, app_instance: Any = N
     registry.register("/plan", "Switch active agent mode to Plan (read-only)", lambda _: app_instance._switch_mode("plan") if app_instance else "Switched to PLAN mode")
     registry.register("/build", "Switch active agent mode to Build (ask before writing)", lambda _: app_instance._switch_mode("build") if app_instance else "Switched to BUILD mode")
     registry.register("/auto", "Switch active agent mode to Auto (full execution)", lambda _: app_instance._switch_mode("auto") if app_instance else "Switched to AUTO mode")
+
+    # 11. Genesis long-running mission commands
+    registry.register("/genesis", "Show current Genesis mission status and phase progress", lambda _: app_instance._genesis_status() if app_instance else "No Genesis mission context loaded.")
+    registry.register("/progress", "Show detailed progress of the current mission phase", lambda _: app_instance._genesis_progress() if app_instance else "No Genesis mission context loaded.")
+    registry.register("/review", "Show latest async review reports from background agents", lambda _: app_instance._genesis_review() if app_instance else "No Genesis review reports found.")

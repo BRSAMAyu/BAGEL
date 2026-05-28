@@ -305,6 +305,61 @@ def bench(
     console.print(table)
 
 
+@app.command("create")
+def create_mission(
+    mission_type: str = typer.Option(..., "--mission", help="Mission type: genesis or sentinel"),
+    vision: Path | None = typer.Option(None, "--vision", help="Path to vision YAML/JSON file"),
+    name: str | None = typer.Option(None, "--name", help="Mission name (auto-generated if not provided)"),
+    output_dir: Path = typer.Option(Path("."), "--output", help="Output directory for the mission"),
+    config: Path = Path("configs/bagel_full.yaml"),
+) -> None:
+    """Start a new Genesis long-running mission (genesis or sentinel)."""
+    from bagel.genesis.mission import GenesisMission, SentinelMission
+    from bagel.genesis.mpd import MasterProgressDocument
+    from bagel.genesis.constitution import VisionConstitution, load_constitution
+    from bagel.genesis.runtime import GenesisRuntime
+    from bagel.config.loader import load_config
+
+    if mission_type not in ("genesis", "sentinel"):
+        raise typer.BadParameter("mission_type must be 'genesis' or 'sentinel'")
+
+    # Load constitution if provided
+    constitution: VisionConstitution | None = None
+    if vision:
+        if not vision.exists():
+            raise typer.BadParameter(f"Vision file not found: {vision}")
+        constitution = load_constitution(vision)
+        errors = constitution.validate()
+        if errors:
+            raise typer.BadParameter(f"Constitution validation failed: {', '.join(errors)}")
+
+    # Create mission
+    if mission_type == "genesis":
+        mission = GenesisMission()
+    else:
+        mission = SentinelMission()
+
+    # Initialize MPD
+    mpd = MasterProgressDocument()
+    mpd.mission_type = mission_type
+    mpd.vision_summary = constitution.north_star.get("one_sentence", "N/A") if constitution else "Sentinel mission"
+    mpd.output_dir = str(output_dir.resolve())
+    mpd.save(output_dir / ".bagel" / "progress.md")
+
+    # Load runtime config and start mission
+    cfg = load_config(config if config.exists() else None)
+    runtime = GenesisRuntime(mission, cfg)
+    runtime.mpd = mpd
+
+    console = Console()
+    console.print(f"[bold orange3]Starting BAGEL Genesis Mission:[/bold orange3] {mission_type}")
+    console.print(f"[cyan]Output directory:[/cyan] {output_dir}")
+    console.print(f"[cyan]Phases:[/cyan] {len(mission.get_phases())}")
+    console.print("")
+    console.print("[yellow]To run the mission interactively, use: bagel chat[/yellow]")
+    console.print("[dim]Genesis will load progress from .bagel/progress.md on context compaction.[/dim]")
+
+
 @app.command("history")
 def history(limit: int = typer.Option(20, "--limit", help="Number of records to show")) -> None:
     """Show list of past interactive sessions."""

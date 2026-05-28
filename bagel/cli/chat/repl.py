@@ -52,7 +52,7 @@ class REPLChatApp:
         self.console = Console()
         self.cfg_sub = ConfigSubsystem()
         self.cfg = load_config(None)
-        
+
         # Override model name if requested
         if model_name:
             if "executor" in self.cfg.models:
@@ -61,7 +61,7 @@ class REPLChatApp:
 
         self.runtime = BagelRuntime(self.cfg)
         self.session_store = SessionStore()
-        
+
         # Reconstruct session or create new
         import uuid
         self.session = Session(
@@ -70,13 +70,32 @@ class REPLChatApp:
             workspace_path=str(Path.cwd()),
         )
         self.session_store.save(self.session)
-        
+
         self.perm_manager = PermissionManager(PermissionMode(mode))
         self.slash_registry = SlashCommandRegistry()
         setup_default_commands(self.slash_registry, self)
-        
+
         # For undo/redo actions
         self._last_undone_patch: str | None = None
+
+        # Load Genesis MPD context for long-running mission awareness
+        self._genesis_mpd: str | None = None
+        self._load_genesis_mpd()
+
+    def _load_genesis_mpd(self) -> None:
+        """Load .bagel/progress.md as context for session awareness."""
+        progress_path = Path.cwd() / ".bagel" / "progress.md"
+        if progress_path.exists():
+            try:
+                content = progress_path.read_text(encoding="utf-8")
+                self._genesis_mpd = content
+                self.console.print("[dim]Loaded Genesis progress context from .bagel/progress.md[/dim]")
+            except Exception:
+                self._genesis_mpd = None
+
+        # Load Genesis MPD context for long-running mission awareness
+        self._genesis_mpd: str | None = None
+        self._load_genesis_mpd()
 
     def start(self) -> None:
         self.console.print(
@@ -406,3 +425,114 @@ class REPLChatApp:
                 return f"Model completion failed: {e}"
         
         return "\n[bold green]Answer:[/bold green] Deterministic mock reply: Make sure your target coordinates match AST nodes."
+
+    # ------------------------------------------------------------------
+    # Genesis Mission Handlers (Task 26)
+    # ------------------------------------------------------------------
+
+    def _genesis_status(self) -> str:
+        """Handle /genesis command — show current mission and phase status."""
+        if not self._genesis_mpd:
+            return "No active Genesis mission. Start one with: bagel genesis --mission genesis --vision <file>"
+
+        lines = ["[bold orange3]BAGEL Genesis — Mission Status[/bold orange3]", ""]
+        for line in self._genesis_mpd.strip().split("\n"):
+            if line.startswith("#"):
+                lines.append(f"[bold yellow]{line}[/bold yellow]")
+            elif "Phase Status" in line or "Mission Type" in line:
+                lines.append(f"[cyan]{line}[/cyan]")
+            elif "Current Phase" in line:
+                lines.append(f"[bold green]{line}[/bold green]")
+            elif "Blocking Issues" in line:
+                lines.append(f"[bold red]{line}[/bold red]")
+            elif "Cost So Far" in line:
+                lines.append(f"[yellow]{line}[/yellow]")
+            else:
+                lines.append(line)
+        return "\n".join(lines)
+
+    def _genesis_progress(self) -> str:
+        """Handle /progress command — show detailed phase progress."""
+        from bagel.genesis.mpd import MasterProgressDocument
+        from bagel.genesis.mission import GenesisMission
+
+        progress_path = Path.cwd() / ".bagel" / "progress.md"
+        if not progress_path.exists():
+            return "No .bagel/progress.md found. No active Genesis mission."
+
+        try:
+            mpd = MasterProgressDocument()
+            mpd.load(progress_path)
+        except Exception:
+            return f"Failed to load progress.md"
+
+        lines = ["[bold orange3]Genesis Mission — Detailed Progress[/bold orange3]", ""]
+
+        # Show phase status table
+        table = Table(box=ROUNDED)
+        table.add_column("Phase", style="cyan")
+        table.add_column("Status", style="yellow")
+        table.add_column("Duration", style="magenta")
+
+        mission = GenesisMission()
+        for phase in mission.get_phases():
+            status = mpd.phases.get(phase.id, {}).get("status", "pending")
+            duration_data = mpd.phases.get(phase.id, {}).get("duration_seconds", 0)
+            if duration_data:
+                duration_str = f"{duration_data:.1f}s"
+            else:
+                duration_str = "-"
+
+            if status == "completed":
+                status_display = "[green]✓[/green]"
+            elif status == "running":
+                status_display = "[bold yellow]▶[/bold yellow]"
+            elif status == "failed":
+                status_display = "[red]✗[/red]"
+            elif status == "skipped":
+                status_display = "[dim]-[/dim]"
+            else:
+                status_display = "[dim]○[/dim]"
+
+            table.add_row(phase.id, status_display, duration_str)
+
+        self.console.print(table)
+
+        # Show blocking issues
+        if mpd.blocking_issues:
+            lines.append("")
+            lines.append("[bold red]Blocking Issues:[/bold red]")
+            for issue in mpd.blocking_issues:
+                lines.append(f"  • {issue}")
+
+        # Show cost
+        if mpd.cost_breakdown:
+            lines.append("")
+            lines.append("[yellow]Cost Breakdown:[/yellow]")
+            for role, amount in mpd.cost_breakdown.items():
+                lines.append(f"  {role}: ${amount:.4f}")
+
+        return "\n".join(lines)
+
+    def _genesis_review(self) -> str:
+        """Handle /review command — show latest async review reports."""
+        review_dir = Path.cwd() / ".bagel" / "reviews"
+        if not review_dir.exists():
+            return "No Genesis review reports found. Background reviews may not have completed yet."
+
+        reports = sorted(review_dir.glob("*.md"))
+        if not reports:
+            return "No review reports found in .bagel/reviews/."
+
+        lines = ["[bold orange3]Genesis Background Review Reports[/bold orange3]", ""]
+        for report in reports:
+            try:
+                content = report.read_text(encoding="utf-8")
+                first_lines = content.strip().split("\n")[:15]
+                lines.append(f"[cyan]--- {report.name} ---[/cyan]")
+                lines.extend(first_lines)
+                lines.append("")
+            except Exception as e:
+                lines.append(f"[red]Error reading {report.name}: {e}[/red]")
+
+        return "\n".join(lines)
