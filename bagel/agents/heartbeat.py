@@ -106,9 +106,11 @@ class HeartbeatEmitter:
         body = event.message
         if event.cost_usd > 0:
             body += f" (${event.cost_usd:.3f})"
-        # Sanitize title and body to prevent AppleScript injection
-        body = body.replace("\\", "\\\\").replace('"', '\\"')
-        title = title.replace("\\", "\\\\").replace('"', '\\"')
+        # Sanitize title and body to prevent AppleScript injection.
+        # Strip characters that could break out of the string literal.
+        import re
+        body = re.sub(r'[^\w\s.,;:!?@#$%&*+\-/=()\[\]{}]', '', body)[:200]
+        title = re.sub(r'[^\w\s.:!?@#$%&*+\-/=]', '', title)[:100]
         try:
             subprocess.run(
                 [

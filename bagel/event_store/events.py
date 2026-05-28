@@ -48,6 +48,8 @@ EXTENSION_EVENT_TYPES: set[str] = {
     "IterationEnded",
     "ProbeResultReceived",
     "AutomaticRollbackExecuted",
+    "BeliefStaledByStructureConstraint",
+    "GracefulShutdownTriggered",
 }
 
 EVENT_TYPES: set[str] = REQUIRED_EVENT_TYPES | EXTENSION_EVENT_TYPES

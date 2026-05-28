@@ -333,7 +333,8 @@ class GenesisRuntime:
                     "human_checkpoint_required": ["core_positioning_change", "privacy_strategy_change"],
                 },
             }
-            constitution_path.write_text(yaml.dump(scaffold), encoding="utf-8")
+            import json as _json
+            constitution_path.write_text(_json.dumps(scaffold, indent=2, ensure_ascii=False), encoding="utf-8")
             result.output_artifacts["constitution"] = str(constitution_path)
         else:
             ctx.constitution = load_constitution(constitution_path)
@@ -480,25 +481,27 @@ class GenesisRuntime:
             partition = coordinator.partition_work(s)
 
             # Execute via coordinator — one CodingTask per slice subtask, NOT per file
-            def _execute_task(task: "AgentTask") -> "AgentResult":
+            # Bind current slice via default argument to avoid late-binding closure bug
+            def _execute_task(task: "AgentTask", _slice: "ValueSlice" = s) -> "AgentResult":
                 from bagel.genesis.coordinator import AgentResult
                 task_files = task.target_files
                 # Create ONE CodingTask for all files in this subtask
                 file_list = ", ".join(task_files)
                 ct = CT(
-                    name=f"{s.id}: {task.agent_id}",
+                    name=f"{_slice.id}: {task.agent_id}",
                     repo_path=ctx.workspace,
                     test_command="python -m pytest -q",
-                    description=f"Implement {file_list} for slice {s.id}: {s.user_goal}",
+                    description=f"Implement {file_list} for slice {_slice.id}: {_slice.user_goal}",
                 )
                 try:
-                    self._bagel.run_task(ct)
-                except Exception:
-                    pass
+                    task_result = self._bagel.run_task(ct)
+                    task_success = task_result.success if hasattr(task_result, 'success') else True
+                except Exception as exc:
+                    task_success = False
                 return AgentResult(
                     agent_id=task.agent_id,
-                    success=True,
-                    files_modified=task_files,
+                    success=task_success,
+                    files_modified=task_files if task_success else [],
                 )
 
             try:
@@ -749,10 +752,21 @@ class GenesisRuntime:
         """Run tests to verify fixes. Gates on test results — failures block release."""
         import subprocess
         result = PhaseResult(phase_id=phase.id, success=True)
+
+        # Detect test command from repo metadata
+        test_command = "python -m pytest -q --tb=short"
+        try:
+            metadata = self._wm.detect_repo_metadata(ctx.workspace)
+            if metadata.test_commands:
+                test_command = metadata.test_commands[0]
+        except Exception:
+            pass
+
         try:
             proc = subprocess.run(
-                ["python", "-m", "pytest", "-q", "--tb=short"],
+                test_command,
                 cwd=ctx.workspace,
+                shell=True,
                 capture_output=True, text=True, timeout=120,
             )
             if proc.returncode != 0:

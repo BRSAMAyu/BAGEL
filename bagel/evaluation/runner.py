@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import tempfile
 import traceback
@@ -135,6 +136,19 @@ class ExperimentRunner:
                     )
                 results.append(res)
                 print(f"[{run_idx}/{total}] {task.task_id} / {agent.kind}: success={res.success}")
+
+                # Clean up workspace to prevent disk exhaustion
+                run_id = res.run_id
+                if run_id and not run_id.startswith("timeout_") and not run_id.startswith("error_"):
+                    run_dir = self.config.runtime.runs_dir / run_id
+                    workspace_dir = run_dir / "workspace"
+                    shadow_dir = run_dir / "shadow_worktrees"
+                    for d in (workspace_dir, shadow_dir):
+                        if d.exists():
+                            try:
+                                shutil.rmtree(d)
+                            except Exception:
+                                pass
 
                 # Save checkpoint atomically
                 if checkpoint_path:

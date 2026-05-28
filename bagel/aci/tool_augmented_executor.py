@@ -169,7 +169,10 @@ class ToolAugmentedExecutor:
                     continue
 
                 # Intercept and validate file path arguments against workspace boundary
-                path_keys = ["path", "file", "filepath", "src", "dest", "to"]
+                path_keys = [
+                    "path", "file", "filepath", "src", "dest", "to",
+                    "directory", "dir", "target", "output",
+                ]
                 escaped_path = False
                 escaped_path_val = ""
                 for pkey in path_keys:
@@ -180,6 +183,21 @@ class ToolAugmentedExecutor:
                         if resolved is None:
                             escaped_path = True
                             escaped_path_val = pvalue
+                            break
+                if not escaped_path:
+                    # Also check nested args (e.g. args["options"]["path"])
+                    for _key, val in decision.args.items():
+                        if isinstance(val, dict):
+                            for nested_key in path_keys:
+                                nested_val = val.get(nested_key)
+                                if isinstance(nested_val, str) and nested_val:
+                                    from bagel.aci.tool_base import validate_path_in_workspace
+                                    resolved = validate_path_in_workspace(workspace, nested_val)
+                                    if resolved is None:
+                                        escaped_path = True
+                                        escaped_path_val = nested_val
+                                        break
+                        if escaped_path:
                             break
 
                 if escaped_path:

@@ -107,12 +107,31 @@ class ContextDriftDetector:
         critical_facts: dict[str, str],
         missing_keys: list[str],
     ) -> None:
-        """Append missing facts as a new volatile layer on the compiled prompt."""
+        """Append missing facts as a new volatile layer on the compiled prompt.
+
+        Deduplicates against any previous reinjection layers to prevent
+        unbounded growth when check() is called multiple times.
+        """
+        # Build set of already-reinjected keys from previous drift layers
+        existing_reinjected: set[str] = set()
+        for layer in compiled.volatile_layers:
+            if "[DRIFT REINJECTION" in layer:
+                for line in layer.splitlines():
+                    if line.startswith("- "):
+                        key = line[2:].split(":")[0].strip()
+                        existing_reinjected.add(key)
+
         lines: list[str] = ["[DRIFT REINJECTION - Critical Facts]"]
         for key in missing_keys:
+            if key in existing_reinjected:
+                continue
             value = critical_facts.get(key, "")
             if value:
                 lines.append(f"- {key}: {value}")
+
+        if len(lines) <= 1:
+            # All keys already reinjected — nothing to add
+            return
 
         injection_text = "\n".join(lines)
         compiled.volatile_layers.append(injection_text)

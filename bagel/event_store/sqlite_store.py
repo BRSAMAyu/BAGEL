@@ -262,7 +262,7 @@ class SQLiteEventStore:
                         edge_id, dep, belief.belief_id, "depends_on",
                     )
 
-            elif etype in {"BeliefRevised", "BeliefStaled", "BeliefRetired"} and payload.get("belief"):
+            elif etype in {"BeliefRevised", "BeliefStaled", "BeliefStaledByStructureConstraint", "BeliefRetired"} and payload.get("belief"):
                 belief = BeliefCommit.model_validate(payload["belief"])
                 fig.update_belief(belief)
                 self.persist_node(

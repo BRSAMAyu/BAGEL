@@ -148,7 +148,9 @@ class ReviewOrchestrator:
             report_path = self.reviews_dir / f"{phase_id}_review.md"
             report_path.write_text(error_report.render_markdown(), encoding="utf-8")
         finally:
-            self._pending_reviews.pop(phase_id, None)
+            event = self._pending_reviews.pop(phase_id, None)
+            if event is not None:
+                event.set()
 
     def _perform_review(
         self,

@@ -41,10 +41,21 @@ PRICING_TABLE: dict[str, dict[str, float]] = {
 }
 
 
-def calculate_cost(model_id: str, token_in: int, token_out: int) -> float:
-    """Calculate USD cost for a model call."""
+def calculate_cost(
+    model_id: str,
+    token_in: int,
+    token_out: int,
+    cached_tokens: int = 0,
+) -> float:
+    """Calculate USD cost for a model call, with prompt cache support."""
     pricing = PRICING_TABLE.get(model_id, {"input": 1.0, "output": 5.0})
-    return (token_in / 1_000_000 * pricing["input"]) + (token_out / 1_000_000 * pricing["output"])
+    cached_rate = pricing.get("cached_input", pricing["input"])
+    non_cached = max(0, token_in - cached_tokens)
+    return (
+        non_cached / 1_000_000 * pricing["input"]
+        + cached_tokens / 1_000_000 * cached_rate
+        + token_out / 1_000_000 * pricing["output"]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -79,7 +90,11 @@ def _load_pricing_from_yaml(path: Path) -> dict[str, dict[str, float]] | None:
         inp = entry.get("input_per_million")
         out = entry.get("output_per_million")
         if inp is not None and out is not None:
-            table[model_id] = {"input": float(inp), "output": float(out)}
+            model_pricing: dict[str, float] = {"input": float(inp), "output": float(out)}
+            cached = entry.get("cached_input_per_million")
+            if cached is not None:
+                model_pricing["cached_input"] = float(cached)
+            table[model_id] = model_pricing
         last_str = entry.get("last_updated")
         if last_str:
             try:
@@ -183,6 +198,10 @@ class RunCostLedger:
 
     def __init__(self) -> None:
         self.entries: list[dict[str, Any]] = []
+        self._running_cost: float = 0.0
+        self._running_tokens_in: int = 0
+        self._running_tokens_out: int = 0
+        self._running_by_role: dict[str, float] = {}
 
     def record(
         self,
@@ -193,34 +212,37 @@ class RunCostLedger:
         cost_usd: float,
         latency_ms: int,
     ) -> None:
-        self.entries.append({
+        entry = {
             "role": role,
             "model_id": model_id,
             "token_in": token_in,
             "token_out": token_out,
             "cost_usd": cost_usd,
             "latency_ms": latency_ms,
-        })
+        }
+        self.entries.append(entry)
+        # Maintain running totals (survive entry trimming)
+        self._running_cost += cost_usd
+        self._running_tokens_in += token_in
+        self._running_tokens_out += token_out
+        self._running_by_role[role] = self._running_by_role.get(role, 0.0) + cost_usd
         if len(self.entries) > self._MAX_ENTRIES:
             self.entries = self.entries[-self._MAX_ENTRIES:]
 
     @property
     def total_cost(self) -> float:
-        return sum(e["cost_usd"] for e in self.entries)
+        return self._running_cost
 
     @property
     def total_tokens_in(self) -> int:
-        return sum(e["token_in"] for e in self.entries)
+        return self._running_tokens_in
 
     @property
     def total_tokens_out(self) -> int:
-        return sum(e["token_out"] for e in self.entries)
+        return self._running_tokens_out
 
     def by_role(self) -> dict[str, float]:
-        costs: dict[str, float] = {}
-        for e in self.entries:
-            costs[e["role"]] = costs.get(e["role"], 0.0) + e["cost_usd"]
-        return costs
+        return dict(self._running_by_role)
 
 
 # ---------------------------------------------------------------------------
@@ -589,6 +611,16 @@ class ModelGateway:
                 break
             except Exception as exc:
                 last_error = exc
+                # Record cost of failed attempt to prevent budget undercounting
+                retry_usage = completion.usage
+                retry_in = int(retry_usage.get("prompt_tokens") or 0)
+                retry_out = int(retry_usage.get("completion_tokens") or 0)
+                if retry_in > 0 or retry_out > 0:
+                    if role_config.input_cost_per_m_tokens > 0 or role_config.output_cost_per_m_tokens > 0:
+                        retry_cost = (retry_in / 1_000_000.0) * role_config.input_cost_per_m_tokens + (retry_out / 1_000_000.0) * role_config.output_cost_per_m_tokens
+                    else:
+                        retry_cost = calculate_cost(completion.model_id, retry_in, retry_out)
+                    self.cost_guard.record(retry_cost)
                 if retry_idx < role_config.max_retries:
                     active_messages.append(ChatMessage(role="assistant", content=completion.content))
                     active_messages.append(ChatMessage(

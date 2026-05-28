@@ -127,7 +127,6 @@ class PhaseStateMachine:
         if p:
             p.status = PhaseStatus.COMPLETED
             p.completed_at = time.time()
-            p.duration = p.completed_at - p.started_at if p.started_at else 0.0
         return p
 
     def mark_skipped(self) -> Phase | None:

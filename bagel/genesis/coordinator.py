@@ -88,26 +88,28 @@ class ParallelAgentCoordinator:
     def partition_work(self, slice: ValueSlice) -> WorkPartition:
         """Partition a Value Slice's work into main-agent and parallel-agent chunks.
 
-        Rule: Core files → main agent. Peripheral files → parallel groups.
+        Rule: Items that look like file paths with extensions → classify by type.
+        Items that are feature names (no extension) → all go to main agent.
         File sets are guaranteed non-overlapping.
         """
-        all_files = set(slice.includes)
+        all_items = list(slice.includes)
 
         main_files: list[str] = []
         parallel_files: list[str] = []
 
-        for f in all_files:
-            # Classify by file extension and naming convention
-            path = Path(f)
+        for item in all_items:
+            path = Path(item)
             ext = path.suffix.lower()
 
-            # API files, business logic, models are core
-            if ext in _CORE_EXTENSIONS or any(kw in str(f).lower() for kw in [
+            if not ext:
+                # Feature name (not a file path) — main agent handles it
+                main_files.append(item)
+            elif ext in _CORE_EXTENSIONS or any(kw in item.lower() for kw in [
                 "api", "model", "service", "logic", "core", "domain", "handler"
             ]):
-                main_files.append(f)
+                main_files.append(item)
             else:
-                parallel_files.append(f)
+                parallel_files.append(item)
 
         # Split parallel files into up to MAX_PARALLEL-1 groups
         max_parallel_groups = self.MAX_PARALLEL - 1

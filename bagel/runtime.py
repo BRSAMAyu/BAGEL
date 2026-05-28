@@ -80,6 +80,10 @@ class BagelRuntime:
 
     def run_task(self, task: CodingTask) -> TaskResult:
         run_id = new_id("run")
+        # Reset per-task accumulators to avoid state leakage across calls
+        self._model_token_total = 0
+        self._model_cost_total = 0.0
+        self.budget = TokenBudgetPartition(max_tokens=self.config.runtime.max_tokens, meta_budget_fraction=self.config.runtime.meta_budget_fraction)
         workspace = self.workspace_manager.prepare(task.repo_path, run_id, base_commit=task.base_commit)
         store = SQLiteEventStore(workspace.run_dir / "events.sqlite")
         self.latest_fig = fig = FIGStore()

@@ -61,6 +61,8 @@ class EventType(StrEnum):
     ModelCallRetried = "ModelCallRetried"
     IterationStarted = "IterationStarted"
     IterationEnded = "IterationEnded"
+    BeliefStaledByStructureConstraint = "BeliefStaledByStructureConstraint"
+    GracefulShutdownTriggered = "GracefulShutdownTriggered"
 
 
 def new_id(prefix: str) -> str:

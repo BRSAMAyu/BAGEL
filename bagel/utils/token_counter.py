@@ -79,15 +79,16 @@ class TokenCounter:
         """Fallback: estimate tokens via character ratio.
 
         Detects non-ASCII-heavy content and adjusts ratio downward
-        (more tokens per char) to avoid undercounting CJK or symbol-heavy text.
+        (fewer chars per token) to avoid undercounting CJK or symbol-heavy text.
+        CJK characters are typically 1-2 tokens each, so ~1.2 chars/token.
         """
         if not text:
             return 0
         non_ascii = sum(1 for c in text if ord(c) > 127)
         ratio = self._chars_per_token
         if non_ascii > len(text) * 0.15:
-            # CJK or mixed content: more tokens per character
-            ratio = max(2.0, ratio - 0.5)
+            # CJK or mixed content: each character costs more tokens
+            ratio = 1.2
         return math.ceil(len(text) / ratio)
 
     def _try_tiktoken(self, text: str, model_id: str) -> int | None:
