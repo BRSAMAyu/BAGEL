@@ -108,7 +108,11 @@ class Mission(ABC):
         """Check if a phase can be skipped for a given project type."""
         for p in self.get_phases():
             if p.id == phase_id:
-                return not p.required or project_type in p.skip_for
+                # Required phases can never be skipped
+                if p.required:
+                    return False
+                # Optional phases: skip only if project_type is in skip_for
+                return project_type in p.skip_for
         return False
 
     def get_phase_by_id(self, phase_id: str) -> Phase | None:
