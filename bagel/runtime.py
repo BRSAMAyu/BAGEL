@@ -37,6 +37,13 @@ from bagel.schemas.feedback import FeedbackNode
 from bagel.schemas.probe import ProbeProposal, ProbeResult
 from bagel.schemas.task import CodingTask, TaskResult
 from bagel.runtime_budget import TokenBudgetPartition
+from bagel.aci.navigation import ViewFileTool, SearchDirTool, SearchFileTool, FindFileTool
+from bagel.aci.editing import StrReplaceTool, InsertTool
+from bagel.aci.execution import RunTestsTool, RunCommandTool
+from bagel.aci.repo_analysis import RepoMapTool, GetDepsTool
+from bagel.aci.context_manager import ContextManager
+from bagel.aci.tool_augmented_executor import ToolAugmentedExecutor
+
 
 
 class BagelRuntime:
@@ -262,7 +269,27 @@ class BagelRuntime:
         prev_feedback: FeedbackNode,
     ) -> FeedbackNode:
         """Propose, execute, and evaluate a repair action. Returns the new feedback."""
-        repair_action = self.executor.propose_repair_action(task, workspace.root, target_belief, prev_feedback, fig)
+        # Initialize context manager and tools
+        context_manager = ContextManager()
+        if prev_feedback and prev_feedback.observed_summary:
+            context_manager.record_error({"message": prev_feedback.observed_summary})
+
+        tools = [
+            ViewFileTool(), SearchDirTool(), SearchFileTool(), FindFileTool(),
+            StrReplaceTool(), InsertTool(), RunTestsTool(), RunCommandTool(),
+            RepoMapTool(), GetDepsTool()
+        ]
+
+        executor_config = self.config.models.get("executor")
+        augmented_executor = ToolAugmentedExecutor(
+            self.model_gateway,
+            executor_config,
+            fallback=self.executor
+        )
+
+        repair_action = augmented_executor.propose_repair_with_tools(
+            task, target_belief, workspace.root, tools, context_manager, max_tool_calls=10
+        )
         repair_action = self._materialize_action(repair_action, workspace, target_belief)
         fig.add_action(repair_action)
         self._event(store, run_id, task.task_id, fig, EventType.ActionRegenerated, repair_action.model_dump(mode="json"), actor="executor")
