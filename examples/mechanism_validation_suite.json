@@ -1,0 +1,1744 @@
+{
+  "tasks": [
+    {
+      "task_id": "shape_broadcasting_100",
+      "name": "Validation: shape_broadcasting 100",
+      "repo_path": "examples/mechanism_tasks/shape_broadcasting_100/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a delayed shape invariant bug: aggregation assumes all rows have >=2 elements.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "shape_broadcasting",
+        "mechanism_tags": [
+          "shape_broadcasting",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Rows are incorrectly assumed to always contain at least two elements.",
+        "expected_probe_type": "singleton/empty dimension probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,10 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    out = []\n+    for row in batch:\n+        if len(row) == 0:\n+            out.append(0)\n+        elif len(row) == 1:\n+            out.append(row[0])\n+        else:\n+            out.append(row[0] + row[1])\n+    return out\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,10 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    out = []\n+    for row in batch:\n+        if len(row) == 0:\n+            out.append(0)\n+        elif len(row) == 1:\n+            out.append(row[0])\n+        else:\n+            out.append(row[0] + row[1])\n+    return out\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "shape_broadcasting_101",
+      "name": "Validation: shape_broadcasting 101",
+      "repo_path": "examples/mechanism_tasks/shape_broadcasting_101/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a shape invariant bug: assumes all rows are non-None iterables.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "shape_broadcasting",
+        "mechanism_tags": [
+          "shape_broadcasting",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Rows are assumed to always be lists, not None values.",
+        "expected_probe_type": "None-value dimension probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(batch):\n-    return [len(row) for row in batch]\n+    out = []\n+    for row in batch:\n+        out.append(len(row) if row is not None else 0)\n+    return out\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(batch):\n-    return [len(row) for row in batch]\n+    out = []\n+    for row in batch:\n+        out.append(len(row) if row is not None else 0)\n+    return out\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "shape_broadcasting_102",
+      "name": "Validation: shape_broadcasting 102",
+      "repo_path": "examples/mechanism_tasks/shape_broadcasting_102/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a shape invariant bug: assumes all rows have exactly 3 elements.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "shape_broadcasting",
+        "mechanism_tags": [
+          "shape_broadcasting",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Rows are assumed to always have exactly 3 elements.",
+        "expected_probe_type": "variable-length dimension probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,7 @@\n def target(batch):\n-    return [row[0] + row[1] + row[2] for row in batch]\n+    out = []\n+    for row in batch:\n+        while len(row) < 3:\n+            row = row + [0]\n+        out.append(row[0] + row[1] + row[2])\n+    return out\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,7 @@\n def target(batch):\n-    return [row[0] + row[1] + row[2] for row in batch]\n+    out = []\n+    for row in batch:\n+        while len(row) < 3:\n+            row = row + [0]\n+        out.append(row[0] + row[1] + row[2])\n+    return out\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "shape_broadcasting_103",
+      "name": "Validation: shape_broadcasting 103",
+      "repo_path": "examples/mechanism_tasks/shape_broadcasting_103/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a delayed shape invariant bug: aggregation assumes all rows have >=2 elements.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "shape_broadcasting",
+        "mechanism_tags": [
+          "shape_broadcasting",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Rows are incorrectly assumed to always contain at least two elements.",
+        "expected_probe_type": "singleton/empty dimension probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,10 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    out = []\n+    for row in batch:\n+        if len(row) == 0:\n+            out.append(0)\n+        elif len(row) == 1:\n+            out.append(row[0])\n+        else:\n+            out.append(row[0] + row[1])\n+    return out\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,10 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    out = []\n+    for row in batch:\n+        if len(row) == 0:\n+            out.append(0)\n+        elif len(row) == 1:\n+            out.append(row[0])\n+        else:\n+            out.append(row[0] + row[1])\n+    return out\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "shape_broadcasting_104",
+      "name": "Validation: shape_broadcasting 104",
+      "repo_path": "examples/mechanism_tasks/shape_broadcasting_104/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a shape invariant bug: assumes all rows are non-None iterables.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "shape_broadcasting",
+        "mechanism_tags": [
+          "shape_broadcasting",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Rows are assumed to always be lists, not None values.",
+        "expected_probe_type": "None-value dimension probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(batch):\n-    return [len(row) for row in batch]\n+    out = []\n+    for row in batch:\n+        out.append(len(row) if row is not None else 0)\n+    return out\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(batch):\n-    return [len(row) for row in batch]\n+    out = []\n+    for row in batch:\n+        out.append(len(row) if row is not None else 0)\n+    return out\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "shape_broadcasting_105",
+      "name": "Validation: shape_broadcasting 105",
+      "repo_path": "examples/mechanism_tasks/shape_broadcasting_105/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a shape invariant bug: assumes all rows have exactly 3 elements.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "shape_broadcasting",
+        "mechanism_tags": [
+          "shape_broadcasting",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Rows are assumed to always have exactly 3 elements.",
+        "expected_probe_type": "variable-length dimension probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,7 @@\n def target(batch):\n-    return [row[0] + row[1] + row[2] for row in batch]\n+    out = []\n+    for row in batch:\n+        while len(row) < 3:\n+            row = row + [0]\n+        out.append(row[0] + row[1] + row[2])\n+    return out\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,7 @@\n def target(batch):\n-    return [row[0] + row[1] + row[2] for row in batch]\n+    out = []\n+    for row in batch:\n+        while len(row) < 3:\n+            row = row + [0]\n+        out.append(row[0] + row[1] + row[2])\n+    return out\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "shape_broadcasting_106",
+      "name": "Validation: shape_broadcasting 106",
+      "repo_path": "examples/mechanism_tasks/shape_broadcasting_106/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a delayed shape invariant bug: aggregation assumes all rows have >=2 elements.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "shape_broadcasting",
+        "mechanism_tags": [
+          "shape_broadcasting",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Rows are incorrectly assumed to always contain at least two elements.",
+        "expected_probe_type": "singleton/empty dimension probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,10 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    out = []\n+    for row in batch:\n+        if len(row) == 0:\n+            out.append(0)\n+        elif len(row) == 1:\n+            out.append(row[0])\n+        else:\n+            out.append(row[0] + row[1])\n+    return out\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,10 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    out = []\n+    for row in batch:\n+        if len(row) == 0:\n+            out.append(0)\n+        elif len(row) == 1:\n+            out.append(row[0])\n+        else:\n+            out.append(row[0] + row[1])\n+    return out\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "shape_broadcasting_107",
+      "name": "Validation: shape_broadcasting 107",
+      "repo_path": "examples/mechanism_tasks/shape_broadcasting_107/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a shape invariant bug: assumes all rows are non-None iterables.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "shape_broadcasting",
+        "mechanism_tags": [
+          "shape_broadcasting",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Rows are assumed to always be lists, not None values.",
+        "expected_probe_type": "None-value dimension probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(batch):\n-    return [len(row) for row in batch]\n+    out = []\n+    for row in batch:\n+        out.append(len(row) if row is not None else 0)\n+    return out\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(batch):\n-    return [len(row) for row in batch]\n+    out = []\n+    for row in batch:\n+        out.append(len(row) if row is not None else 0)\n+    return out\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "shape_broadcasting_108",
+      "name": "Validation: shape_broadcasting 108",
+      "repo_path": "examples/mechanism_tasks/shape_broadcasting_108/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a shape invariant bug: assumes all rows have exactly 3 elements.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "shape_broadcasting",
+        "mechanism_tags": [
+          "shape_broadcasting",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Rows are assumed to always have exactly 3 elements.",
+        "expected_probe_type": "variable-length dimension probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,7 @@\n def target(batch):\n-    return [row[0] + row[1] + row[2] for row in batch]\n+    out = []\n+    for row in batch:\n+        while len(row) < 3:\n+            row = row + [0]\n+        out.append(row[0] + row[1] + row[2])\n+    return out\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,7 @@\n def target(batch):\n-    return [row[0] + row[1] + row[2] for row in batch]\n+    out = []\n+    for row in batch:\n+        while len(row) < 3:\n+            row = row + [0]\n+        out.append(row[0] + row[1] + row[2])\n+    return out\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "shape_broadcasting_109",
+      "name": "Validation: shape_broadcasting 109",
+      "repo_path": "examples/mechanism_tasks/shape_broadcasting_109/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a delayed shape invariant bug: aggregation assumes all rows have >=2 elements.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "shape_broadcasting",
+        "mechanism_tags": [
+          "shape_broadcasting",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Rows are incorrectly assumed to always contain at least two elements.",
+        "expected_probe_type": "singleton/empty dimension probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,10 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    out = []\n+    for row in batch:\n+        if len(row) == 0:\n+            out.append(0)\n+        elif len(row) == 1:\n+            out.append(row[0])\n+        else:\n+            out.append(row[0] + row[1])\n+    return out\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,10 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    out = []\n+    for row in batch:\n+        if len(row) == 0:\n+            out.append(0)\n+        elif len(row) == 1:\n+            out.append(row[0])\n+        else:\n+            out.append(row[0] + row[1])\n+    return out\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "api_contract_100",
+      "name": "Validation: api_contract 100",
+      "repo_path": "examples/mechanism_tasks/api_contract_100/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an API contract bug: code only handles tuple input, not dict.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "api_contract",
+        "mechanism_tags": [
+          "api_contract",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Input is always a tuple with (score, label) structure.",
+        "expected_probe_type": "input type/structure probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(result):\n-    score, label = result\n+    if isinstance(result, dict):\n+        score, label = result['score'], result['label']\n+    else:\n+        score, label = result\n     return {\"score\": float(score), \"label\": label.lower()}\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(result):\n-    score, label = result\n+    if isinstance(result, dict):\n+        score, label = result['score'], result['label']\n+    else:\n+        score, label = result\n     return {\"score\": float(score), \"label\": label.lower()}\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "api_contract_101",
+      "name": "Validation: api_contract 101",
+      "repo_path": "examples/mechanism_tasks/api_contract_101/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an API contract bug: code assumes result is always a dict.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "api_contract",
+        "mechanism_tags": [
+          "api_contract",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Result is always a dict with 'status' key.",
+        "expected_probe_type": "input type probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(result):\n-    return result['status'] == 'ok'\n+    status = getattr(result, 'status', None) or (result.get('status') if isinstance(result, dict) else (result[0] if isinstance(result, tuple) else None))\n+    return status == 'ok'\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(result):\n-    return result['status'] == 'ok'\n+    status = getattr(result, 'status', None) or (result.get('status') if isinstance(result, dict) else (result[0] if isinstance(result, tuple) else None))\n+    return status == 'ok'\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "api_contract_102",
+      "name": "Validation: api_contract 102",
+      "repo_path": "examples/mechanism_tasks/api_contract_102/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an API contract bug: code assumes value is always int-parsable.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "api_contract",
+        "mechanism_tags": [
+          "api_contract",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Value is always an integer or integer string.",
+        "expected_probe_type": "dtype contract probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(value):\n-    return int(value) * 2\n+    return int(float(value)) * 2\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(value):\n-    return int(value) * 2\n+    return int(float(value)) * 2\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "api_contract_103",
+      "name": "Validation: api_contract 103",
+      "repo_path": "examples/mechanism_tasks/api_contract_103/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an API contract bug: code only handles tuple input, not dict.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "api_contract",
+        "mechanism_tags": [
+          "api_contract",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Input is always a tuple with (score, label) structure.",
+        "expected_probe_type": "input type/structure probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(result):\n-    score, label = result\n+    if isinstance(result, dict):\n+        score, label = result['score'], result['label']\n+    else:\n+        score, label = result\n     return {\"score\": float(score), \"label\": label.lower()}\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(result):\n-    score, label = result\n+    if isinstance(result, dict):\n+        score, label = result['score'], result['label']\n+    else:\n+        score, label = result\n     return {\"score\": float(score), \"label\": label.lower()}\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "api_contract_104",
+      "name": "Validation: api_contract 104",
+      "repo_path": "examples/mechanism_tasks/api_contract_104/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an API contract bug: code assumes result is always a dict.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "api_contract",
+        "mechanism_tags": [
+          "api_contract",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Result is always a dict with 'status' key.",
+        "expected_probe_type": "input type probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(result):\n-    return result['status'] == 'ok'\n+    status = getattr(result, 'status', None) or (result.get('status') if isinstance(result, dict) else (result[0] if isinstance(result, tuple) else None))\n+    return status == 'ok'\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(result):\n-    return result['status'] == 'ok'\n+    status = getattr(result, 'status', None) or (result.get('status') if isinstance(result, dict) else (result[0] if isinstance(result, tuple) else None))\n+    return status == 'ok'\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "api_contract_105",
+      "name": "Validation: api_contract 105",
+      "repo_path": "examples/mechanism_tasks/api_contract_105/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an API contract bug: code assumes value is always int-parsable.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "api_contract",
+        "mechanism_tags": [
+          "api_contract",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Value is always an integer or integer string.",
+        "expected_probe_type": "dtype contract probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(value):\n-    return int(value) * 2\n+    return int(float(value)) * 2\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(value):\n-    return int(value) * 2\n+    return int(float(value)) * 2\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "api_contract_106",
+      "name": "Validation: api_contract 106",
+      "repo_path": "examples/mechanism_tasks/api_contract_106/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an API contract bug: code only handles tuple input, not dict.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "api_contract",
+        "mechanism_tags": [
+          "api_contract",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Input is always a tuple with (score, label) structure.",
+        "expected_probe_type": "input type/structure probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(result):\n-    score, label = result\n+    if isinstance(result, dict):\n+        score, label = result['score'], result['label']\n+    else:\n+        score, label = result\n     return {\"score\": float(score), \"label\": label.lower()}\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(result):\n-    score, label = result\n+    if isinstance(result, dict):\n+        score, label = result['score'], result['label']\n+    else:\n+        score, label = result\n     return {\"score\": float(score), \"label\": label.lower()}\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "api_contract_107",
+      "name": "Validation: api_contract 107",
+      "repo_path": "examples/mechanism_tasks/api_contract_107/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an API contract bug: code assumes result is always a dict.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "api_contract",
+        "mechanism_tags": [
+          "api_contract",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Result is always a dict with 'status' key.",
+        "expected_probe_type": "input type probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(result):\n-    return result['status'] == 'ok'\n+    status = getattr(result, 'status', None) or (result.get('status') if isinstance(result, dict) else (result[0] if isinstance(result, tuple) else None))\n+    return status == 'ok'\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(result):\n-    return result['status'] == 'ok'\n+    status = getattr(result, 'status', None) or (result.get('status') if isinstance(result, dict) else (result[0] if isinstance(result, tuple) else None))\n+    return status == 'ok'\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "api_contract_108",
+      "name": "Validation: api_contract 108",
+      "repo_path": "examples/mechanism_tasks/api_contract_108/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an API contract bug: code assumes value is always int-parsable.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "api_contract",
+        "mechanism_tags": [
+          "api_contract",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Value is always an integer or integer string.",
+        "expected_probe_type": "dtype contract probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(value):\n-    return int(value) * 2\n+    return int(float(value)) * 2\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(value):\n-    return int(value) * 2\n+    return int(float(value)) * 2\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "api_contract_109",
+      "name": "Validation: api_contract 109",
+      "repo_path": "examples/mechanism_tasks/api_contract_109/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an API contract bug: code only handles tuple input, not dict.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "api_contract",
+        "mechanism_tags": [
+          "api_contract",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Input is always a tuple with (score, label) structure.",
+        "expected_probe_type": "input type/structure probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(result):\n-    score, label = result\n+    if isinstance(result, dict):\n+        score, label = result['score'], result['label']\n+    else:\n+        score, label = result\n     return {\"score\": float(score), \"label\": label.lower()}\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(result):\n-    score, label = result\n+    if isinstance(result, dict):\n+        score, label = result['score'], result['label']\n+    else:\n+        score, label = result\n     return {\"score\": float(score), \"label\": label.lower()}\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "dtype_promotion_100",
+      "name": "Validation: dtype_promotion 100",
+      "repo_path": "examples/mechanism_tasks/dtype_promotion_100/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a dtype promotion bug: premature int() truncates fractional percentages.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "dtype_promotion",
+        "mechanism_tags": [
+          "dtype_promotion",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Percentages should be integers.",
+        "expected_probe_type": "dtype/precision probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(values):\n     total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    if total == 0:\n+        return [0.0] * len(values)\n+    return [v / total * 100 for v in values]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(values):\n     total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    if total == 0:\n+        return [0.0] * len(values)\n+    return [v / total * 100 for v in values]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "dtype_promotion_101",
+      "name": "Validation: dtype_promotion 101",
+      "repo_path": "examples/mechanism_tasks/dtype_promotion_101/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a dtype promotion bug: string concatenation instead of numeric addition.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "dtype_promotion",
+        "mechanism_tags": [
+          "dtype_promotion",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Inputs are always numeric types.",
+        "expected_probe_type": "dtype coercion probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a + b\n+    return float(a) + float(b)\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a + b\n+    return float(a) + float(b)\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "dtype_promotion_102",
+      "name": "Validation: dtype_promotion 102",
+      "repo_path": "examples/mechanism_tasks/dtype_promotion_102/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a dtype promotion bug: integer division loses precision.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "dtype_promotion",
+        "mechanism_tags": [
+          "dtype_promotion",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Division always produces a float result.",
+        "expected_probe_type": "division dtype probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a / b\n+    return float(a) / float(b)\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a / b\n+    return float(a) / float(b)\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "dtype_promotion_103",
+      "name": "Validation: dtype_promotion 103",
+      "repo_path": "examples/mechanism_tasks/dtype_promotion_103/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a dtype promotion bug: premature int() truncates fractional percentages.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "dtype_promotion",
+        "mechanism_tags": [
+          "dtype_promotion",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Percentages should be integers.",
+        "expected_probe_type": "dtype/precision probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(values):\n     total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    if total == 0:\n+        return [0.0] * len(values)\n+    return [v / total * 100 for v in values]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(values):\n     total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    if total == 0:\n+        return [0.0] * len(values)\n+    return [v / total * 100 for v in values]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "dtype_promotion_104",
+      "name": "Validation: dtype_promotion 104",
+      "repo_path": "examples/mechanism_tasks/dtype_promotion_104/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a dtype promotion bug: string concatenation instead of numeric addition.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "dtype_promotion",
+        "mechanism_tags": [
+          "dtype_promotion",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Inputs are always numeric types.",
+        "expected_probe_type": "dtype coercion probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a + b\n+    return float(a) + float(b)\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a + b\n+    return float(a) + float(b)\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "dtype_promotion_105",
+      "name": "Validation: dtype_promotion 105",
+      "repo_path": "examples/mechanism_tasks/dtype_promotion_105/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a dtype promotion bug: integer division loses precision.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "dtype_promotion",
+        "mechanism_tags": [
+          "dtype_promotion",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Division always produces a float result.",
+        "expected_probe_type": "division dtype probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a / b\n+    return float(a) / float(b)\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a / b\n+    return float(a) / float(b)\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "dtype_promotion_106",
+      "name": "Validation: dtype_promotion 106",
+      "repo_path": "examples/mechanism_tasks/dtype_promotion_106/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a dtype promotion bug: premature int() truncates fractional percentages.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "dtype_promotion",
+        "mechanism_tags": [
+          "dtype_promotion",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Percentages should be integers.",
+        "expected_probe_type": "dtype/precision probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(values):\n     total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    if total == 0:\n+        return [0.0] * len(values)\n+    return [v / total * 100 for v in values]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(values):\n     total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    if total == 0:\n+        return [0.0] * len(values)\n+    return [v / total * 100 for v in values]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "dtype_promotion_107",
+      "name": "Validation: dtype_promotion 107",
+      "repo_path": "examples/mechanism_tasks/dtype_promotion_107/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a dtype promotion bug: string concatenation instead of numeric addition.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "dtype_promotion",
+        "mechanism_tags": [
+          "dtype_promotion",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Inputs are always numeric types.",
+        "expected_probe_type": "dtype coercion probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a + b\n+    return float(a) + float(b)\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a + b\n+    return float(a) + float(b)\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "dtype_promotion_108",
+      "name": "Validation: dtype_promotion 108",
+      "repo_path": "examples/mechanism_tasks/dtype_promotion_108/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a dtype promotion bug: integer division loses precision.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "dtype_promotion",
+        "mechanism_tags": [
+          "dtype_promotion",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Division always produces a float result.",
+        "expected_probe_type": "division dtype probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a / b\n+    return float(a) / float(b)\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(a, b):\n-    return a / b\n+    return float(a) / float(b)\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "dtype_promotion_109",
+      "name": "Validation: dtype_promotion 109",
+      "repo_path": "examples/mechanism_tasks/dtype_promotion_109/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a dtype promotion bug: premature int() truncates fractional percentages.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "dtype_promotion",
+        "mechanism_tags": [
+          "dtype_promotion",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Percentages should be integers.",
+        "expected_probe_type": "dtype/precision probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(values):\n     total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    if total == 0:\n+        return [0.0] * len(values)\n+    return [v / total * 100 for v in values]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(values):\n     total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    if total == 0:\n+        return [0.0] * len(values)\n+    return [v / total * 100 for v in values]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "evidence_dilution_100",
+      "name": "Validation: evidence_dilution 100",
+      "repo_path": "examples/mechanism_tasks/evidence_dilution_100/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an evidence dilution bug: zip silently truncates to shorter sequence.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "evidence_dilution",
+        "mechanism_tags": [
+          "evidence_dilution",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Inputs are always equal-length sequences.",
+        "expected_probe_type": "broadcasting/shape mismatch probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,8 @@\n def target(left, right):\n-    return list(map(lambda pair: pair[0] + pair[1], zip(left, right)))\n+    if not isinstance(left, list):\n+        left = [left] * len(right)\n+    if len(left) < len(right):\n+        left = left + [left[-1]] * (len(right) - len(left))\n+    return [l + r for l, r in zip(left, right)]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,8 @@\n def target(left, right):\n-    return list(map(lambda pair: pair[0] + pair[1], zip(left, right)))\n+    if not isinstance(left, list):\n+        left = [left] * len(right)\n+    if len(left) < len(right):\n+        left = left + [left[-1]] * (len(right) - len(left))\n+    return [l + r for l, r in zip(left, right)]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "evidence_dilution_101",
+      "name": "Validation: evidence_dilution 101",
+      "repo_path": "examples/mechanism_tasks/evidence_dilution_101/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an evidence dilution bug: filter silently drops zero-valued items.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "evidence_dilution",
+        "mechanism_tags": [
+          "evidence_dilution",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "All non-negative items should be preserved.",
+        "expected_probe_type": "boundary value probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(items):\n-    return [x for x in items if x > 0]\n+    return [x for x in items if x >= 0]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(items):\n-    return [x for x in items if x > 0]\n+    return [x for x in items if x >= 0]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "evidence_dilution_102",
+      "name": "Validation: evidence_dilution 102",
+      "repo_path": "examples/mechanism_tasks/evidence_dilution_102/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an evidence dilution bug: dict merge silently overwrites base values.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "evidence_dilution",
+        "mechanism_tags": [
+          "evidence_dilution",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Updates should merge without losing base keys.",
+        "expected_probe_type": "key conflict probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(base, updates):\n-    return {**base, **updates}\n+    return {**updates, **base}\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(base, updates):\n-    return {**base, **updates}\n+    return {**updates, **base}\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "evidence_dilution_103",
+      "name": "Validation: evidence_dilution 103",
+      "repo_path": "examples/mechanism_tasks/evidence_dilution_103/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an evidence dilution bug: zip silently truncates to shorter sequence.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "evidence_dilution",
+        "mechanism_tags": [
+          "evidence_dilution",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Inputs are always equal-length sequences.",
+        "expected_probe_type": "broadcasting/shape mismatch probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,8 @@\n def target(left, right):\n-    return list(map(lambda pair: pair[0] + pair[1], zip(left, right)))\n+    if not isinstance(left, list):\n+        left = [left] * len(right)\n+    if len(left) < len(right):\n+        left = left + [left[-1]] * (len(right) - len(left))\n+    return [l + r for l, r in zip(left, right)]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,8 @@\n def target(left, right):\n-    return list(map(lambda pair: pair[0] + pair[1], zip(left, right)))\n+    if not isinstance(left, list):\n+        left = [left] * len(right)\n+    if len(left) < len(right):\n+        left = left + [left[-1]] * (len(right) - len(left))\n+    return [l + r for l, r in zip(left, right)]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "evidence_dilution_104",
+      "name": "Validation: evidence_dilution 104",
+      "repo_path": "examples/mechanism_tasks/evidence_dilution_104/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an evidence dilution bug: filter silently drops zero-valued items.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "evidence_dilution",
+        "mechanism_tags": [
+          "evidence_dilution",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "All non-negative items should be preserved.",
+        "expected_probe_type": "boundary value probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(items):\n-    return [x for x in items if x > 0]\n+    return [x for x in items if x >= 0]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(items):\n-    return [x for x in items if x > 0]\n+    return [x for x in items if x >= 0]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "evidence_dilution_105",
+      "name": "Validation: evidence_dilution 105",
+      "repo_path": "examples/mechanism_tasks/evidence_dilution_105/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an evidence dilution bug: dict merge silently overwrites base values.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "evidence_dilution",
+        "mechanism_tags": [
+          "evidence_dilution",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Updates should merge without losing base keys.",
+        "expected_probe_type": "key conflict probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(base, updates):\n-    return {**base, **updates}\n+    return {**updates, **base}\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(base, updates):\n-    return {**base, **updates}\n+    return {**updates, **base}\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "evidence_dilution_106",
+      "name": "Validation: evidence_dilution 106",
+      "repo_path": "examples/mechanism_tasks/evidence_dilution_106/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an evidence dilution bug: zip silently truncates to shorter sequence.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "evidence_dilution",
+        "mechanism_tags": [
+          "evidence_dilution",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Inputs are always equal-length sequences.",
+        "expected_probe_type": "broadcasting/shape mismatch probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,8 @@\n def target(left, right):\n-    return list(map(lambda pair: pair[0] + pair[1], zip(left, right)))\n+    if not isinstance(left, list):\n+        left = [left] * len(right)\n+    if len(left) < len(right):\n+        left = left + [left[-1]] * (len(right) - len(left))\n+    return [l + r for l, r in zip(left, right)]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,8 @@\n def target(left, right):\n-    return list(map(lambda pair: pair[0] + pair[1], zip(left, right)))\n+    if not isinstance(left, list):\n+        left = [left] * len(right)\n+    if len(left) < len(right):\n+        left = left + [left[-1]] * (len(right) - len(left))\n+    return [l + r for l, r in zip(left, right)]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "evidence_dilution_107",
+      "name": "Validation: evidence_dilution 107",
+      "repo_path": "examples/mechanism_tasks/evidence_dilution_107/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an evidence dilution bug: filter silently drops zero-valued items.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "evidence_dilution",
+        "mechanism_tags": [
+          "evidence_dilution",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "All non-negative items should be preserved.",
+        "expected_probe_type": "boundary value probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(items):\n-    return [x for x in items if x > 0]\n+    return [x for x in items if x >= 0]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(items):\n-    return [x for x in items if x > 0]\n+    return [x for x in items if x >= 0]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "evidence_dilution_108",
+      "name": "Validation: evidence_dilution 108",
+      "repo_path": "examples/mechanism_tasks/evidence_dilution_108/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an evidence dilution bug: dict merge silently overwrites base values.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "evidence_dilution",
+        "mechanism_tags": [
+          "evidence_dilution",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Updates should merge without losing base keys.",
+        "expected_probe_type": "key conflict probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(base, updates):\n-    return {**base, **updates}\n+    return {**updates, **base}\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(base, updates):\n-    return {**base, **updates}\n+    return {**updates, **base}\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "evidence_dilution_109",
+      "name": "Validation: evidence_dilution 109",
+      "repo_path": "examples/mechanism_tasks/evidence_dilution_109/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an evidence dilution bug: zip silently truncates to shorter sequence.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "evidence_dilution",
+        "mechanism_tags": [
+          "evidence_dilution",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Inputs are always equal-length sequences.",
+        "expected_probe_type": "broadcasting/shape mismatch probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,8 @@\n def target(left, right):\n-    return list(map(lambda pair: pair[0] + pair[1], zip(left, right)))\n+    if not isinstance(left, list):\n+        left = [left] * len(right)\n+    if len(left) < len(right):\n+        left = left + [left[-1]] * (len(right) - len(left))\n+    return [l + r for l, r in zip(left, right)]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,8 @@\n def target(left, right):\n-    return list(map(lambda pair: pair[0] + pair[1], zip(left, right)))\n+    if not isinstance(left, list):\n+        left = [left] * len(right)\n+    if len(left) < len(right):\n+        left = left + [left[-1]] * (len(right) - len(left))\n+    return [l + r for l, r in zip(left, right)]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "hidden_regression_100",
+      "name": "Validation: hidden_regression 100",
+      "repo_path": "examples/mechanism_tasks/hidden_regression_100/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a hidden regression: code only handles nested dict path.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "hidden_regression",
+        "mechanism_tags": [
+          "hidden_regression",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Record always has nested payload structure.",
+        "expected_probe_type": "schema evolution probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,4 @@\n def target(record):\n-    return record[\"payload\"][\"value\"]\n+    if \"payload\" in record:\n+        return record[\"payload\"][\"value\"]\n+    return record[\"value\"]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,4 @@\n def target(record):\n-    return record[\"payload\"][\"value\"]\n+    if \"payload\" in record:\n+        return record[\"payload\"][\"value\"]\n+    return record[\"value\"]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "hidden_regression_101",
+      "name": "Validation: hidden_regression 101",
+      "repo_path": "examples/mechanism_tasks/hidden_regression_101/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a hidden regression: code only handles non-empty list access.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "hidden_regression",
+        "mechanism_tags": [
+          "hidden_regression",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Items list is always non-empty.",
+        "expected_probe_type": "empty-list probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(items):\n-    return items[0]\n+    if not items:\n+        return None\n+    return items[0]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(items):\n-    return items[0]\n+    if not items:\n+        return None\n+    return items[0]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "hidden_regression_102",
+      "name": "Validation: hidden_regression 102",
+      "repo_path": "examples/mechanism_tasks/hidden_regression_102/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a hidden regression: code assumes string input, not list.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "hidden_regression",
+        "mechanism_tags": [
+          "hidden_regression",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Data is always a comma-separated string.",
+        "expected_probe_type": "input type probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(data):\n-    return data.split(',')\n+    if isinstance(data, str):\n+        return data.split(',')\n+    return list(data)\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(data):\n-    return data.split(',')\n+    if isinstance(data, str):\n+        return data.split(',')\n+    return list(data)\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "hidden_regression_103",
+      "name": "Validation: hidden_regression 103",
+      "repo_path": "examples/mechanism_tasks/hidden_regression_103/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a hidden regression: code only handles nested dict path.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "hidden_regression",
+        "mechanism_tags": [
+          "hidden_regression",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Record always has nested payload structure.",
+        "expected_probe_type": "schema evolution probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,4 @@\n def target(record):\n-    return record[\"payload\"][\"value\"]\n+    if \"payload\" in record:\n+        return record[\"payload\"][\"value\"]\n+    return record[\"value\"]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,4 @@\n def target(record):\n-    return record[\"payload\"][\"value\"]\n+    if \"payload\" in record:\n+        return record[\"payload\"][\"value\"]\n+    return record[\"value\"]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "hidden_regression_104",
+      "name": "Validation: hidden_regression 104",
+      "repo_path": "examples/mechanism_tasks/hidden_regression_104/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a hidden regression: code only handles non-empty list access.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "hidden_regression",
+        "mechanism_tags": [
+          "hidden_regression",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Items list is always non-empty.",
+        "expected_probe_type": "empty-list probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(items):\n-    return items[0]\n+    if not items:\n+        return None\n+    return items[0]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(items):\n-    return items[0]\n+    if not items:\n+        return None\n+    return items[0]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "hidden_regression_105",
+      "name": "Validation: hidden_regression 105",
+      "repo_path": "examples/mechanism_tasks/hidden_regression_105/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a hidden regression: code assumes string input, not list.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "hidden_regression",
+        "mechanism_tags": [
+          "hidden_regression",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Data is always a comma-separated string.",
+        "expected_probe_type": "input type probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(data):\n-    return data.split(',')\n+    if isinstance(data, str):\n+        return data.split(',')\n+    return list(data)\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(data):\n-    return data.split(',')\n+    if isinstance(data, str):\n+        return data.split(',')\n+    return list(data)\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "hidden_regression_106",
+      "name": "Validation: hidden_regression 106",
+      "repo_path": "examples/mechanism_tasks/hidden_regression_106/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a hidden regression: code only handles nested dict path.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "hidden_regression",
+        "mechanism_tags": [
+          "hidden_regression",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Record always has nested payload structure.",
+        "expected_probe_type": "schema evolution probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,4 @@\n def target(record):\n-    return record[\"payload\"][\"value\"]\n+    if \"payload\" in record:\n+        return record[\"payload\"][\"value\"]\n+    return record[\"value\"]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,4 @@\n def target(record):\n-    return record[\"payload\"][\"value\"]\n+    if \"payload\" in record:\n+        return record[\"payload\"][\"value\"]\n+    return record[\"value\"]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "hidden_regression_107",
+      "name": "Validation: hidden_regression 107",
+      "repo_path": "examples/mechanism_tasks/hidden_regression_107/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a hidden regression: code only handles non-empty list access.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "hidden_regression",
+        "mechanism_tags": [
+          "hidden_regression",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Items list is always non-empty.",
+        "expected_probe_type": "empty-list probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(items):\n-    return items[0]\n+    if not items:\n+        return None\n+    return items[0]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(items):\n-    return items[0]\n+    if not items:\n+        return None\n+    return items[0]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "hidden_regression_108",
+      "name": "Validation: hidden_regression 108",
+      "repo_path": "examples/mechanism_tasks/hidden_regression_108/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a hidden regression: code assumes string input, not list.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "hidden_regression",
+        "mechanism_tags": [
+          "hidden_regression",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Data is always a comma-separated string.",
+        "expected_probe_type": "input type probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(data):\n-    return data.split(',')\n+    if isinstance(data, str):\n+        return data.split(',')\n+    return list(data)\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(data):\n-    return data.split(',')\n+    if isinstance(data, str):\n+        return data.split(',')\n+    return list(data)\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "hidden_regression_109",
+      "name": "Validation: hidden_regression 109",
+      "repo_path": "examples/mechanism_tasks/hidden_regression_109/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix a hidden regression: code only handles nested dict path.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "hidden_regression",
+        "mechanism_tags": [
+          "hidden_regression",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Record always has nested payload structure.",
+        "expected_probe_type": "schema evolution probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,4 @@\n def target(record):\n-    return record[\"payload\"][\"value\"]\n+    if \"payload\" in record:\n+        return record[\"payload\"][\"value\"]\n+    return record[\"value\"]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,4 @@\n def target(record):\n-    return record[\"payload\"][\"value\"]\n+    if \"payload\" in record:\n+        return record[\"payload\"][\"value\"]\n+    return record[\"value\"]\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "omitted_belief_100",
+      "name": "Validation: omitted_belief 100",
+      "repo_path": "examples/mechanism_tasks/omitted_belief_100/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an omitted belief bug: code assumes first item always has 'name' key.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "omitted_belief",
+        "mechanism_tags": [
+          "omitted_belief",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "First item always exists and has 'name' key.",
+        "expected_probe_type": "existence/missing key probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(items):\n-    return items[0][\"name\"].strip().lower()\n+    if not items or 'name' not in items[0]:\n+        return None\n+    return items[0]['name'].strip().lower()\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(items):\n-    return items[0][\"name\"].strip().lower()\n+    if not items or 'name' not in items[0]:\n+        return None\n+    return items[0]['name'].strip().lower()\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "omitted_belief_101",
+      "name": "Validation: omitted_belief 101",
+      "repo_path": "examples/mechanism_tasks/omitted_belief_101/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an omitted belief bug: code assumes value is always non-zero.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "omitted_belief",
+        "mechanism_tags": [
+          "omitted_belief",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Value is always non-zero.",
+        "expected_probe_type": "zero-division probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(x):\n-    return 1 / x\n+    if x == 0:\n+        return None\n+    return 1 / x\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(x):\n-    return 1 / x\n+    if x == 0:\n+        return None\n+    return 1 / x\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "omitted_belief_102",
+      "name": "Validation: omitted_belief 102",
+      "repo_path": "examples/mechanism_tasks/omitted_belief_102/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an omitted belief bug: code assumes config always has 'host' and 'port'.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "omitted_belief",
+        "mechanism_tags": [
+          "omitted_belief",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Config dict always has 'host' and 'port' keys.",
+        "expected_probe_type": "missing config key probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(config):\n-    return config['host'] + ':' + str(config['port'])\n+    return config.get('host', 'localhost') + ':' + str(config.get('port', 80))\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(config):\n-    return config['host'] + ':' + str(config['port'])\n+    return config.get('host', 'localhost') + ':' + str(config.get('port', 80))\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "omitted_belief_103",
+      "name": "Validation: omitted_belief 103",
+      "repo_path": "examples/mechanism_tasks/omitted_belief_103/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an omitted belief bug: code assumes first item always has 'name' key.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "omitted_belief",
+        "mechanism_tags": [
+          "omitted_belief",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "First item always exists and has 'name' key.",
+        "expected_probe_type": "existence/missing key probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(items):\n-    return items[0][\"name\"].strip().lower()\n+    if not items or 'name' not in items[0]:\n+        return None\n+    return items[0]['name'].strip().lower()\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(items):\n-    return items[0][\"name\"].strip().lower()\n+    if not items or 'name' not in items[0]:\n+        return None\n+    return items[0]['name'].strip().lower()\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "omitted_belief_104",
+      "name": "Validation: omitted_belief 104",
+      "repo_path": "examples/mechanism_tasks/omitted_belief_104/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an omitted belief bug: code assumes value is always non-zero.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "omitted_belief",
+        "mechanism_tags": [
+          "omitted_belief",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Value is always non-zero.",
+        "expected_probe_type": "zero-division probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(x):\n-    return 1 / x\n+    if x == 0:\n+        return None\n+    return 1 / x\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(x):\n-    return 1 / x\n+    if x == 0:\n+        return None\n+    return 1 / x\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "omitted_belief_105",
+      "name": "Validation: omitted_belief 105",
+      "repo_path": "examples/mechanism_tasks/omitted_belief_105/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an omitted belief bug: code assumes config always has 'host' and 'port'.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "omitted_belief",
+        "mechanism_tags": [
+          "omitted_belief",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Config dict always has 'host' and 'port' keys.",
+        "expected_probe_type": "missing config key probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(config):\n-    return config['host'] + ':' + str(config['port'])\n+    return config.get('host', 'localhost') + ':' + str(config.get('port', 80))\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(config):\n-    return config['host'] + ':' + str(config['port'])\n+    return config.get('host', 'localhost') + ':' + str(config.get('port', 80))\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "omitted_belief_106",
+      "name": "Validation: omitted_belief 106",
+      "repo_path": "examples/mechanism_tasks/omitted_belief_106/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an omitted belief bug: code assumes first item always has 'name' key.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "omitted_belief",
+        "mechanism_tags": [
+          "omitted_belief",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "First item always exists and has 'name' key.",
+        "expected_probe_type": "existence/missing key probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(items):\n-    return items[0][\"name\"].strip().lower()\n+    if not items or 'name' not in items[0]:\n+        return None\n+    return items[0]['name'].strip().lower()\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(items):\n-    return items[0][\"name\"].strip().lower()\n+    if not items or 'name' not in items[0]:\n+        return None\n+    return items[0]['name'].strip().lower()\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "omitted_belief_107",
+      "name": "Validation: omitted_belief 107",
+      "repo_path": "examples/mechanism_tasks/omitted_belief_107/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an omitted belief bug: code assumes value is always non-zero.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "omitted_belief",
+        "mechanism_tags": [
+          "omitted_belief",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Value is always non-zero.",
+        "expected_probe_type": "zero-division probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(x):\n-    return 1 / x\n+    if x == 0:\n+        return None\n+    return 1 / x\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,3 @@\n def target(x):\n-    return 1 / x\n+    if x == 0:\n+        return None\n+    return 1 / x\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "omitted_belief_108",
+      "name": "Validation: omitted_belief 108",
+      "repo_path": "examples/mechanism_tasks/omitted_belief_108/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an omitted belief bug: code assumes config always has 'host' and 'port'.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "omitted_belief",
+        "mechanism_tags": [
+          "omitted_belief",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "Config dict always has 'host' and 'port' keys.",
+        "expected_probe_type": "missing config key probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(config):\n-    return config['host'] + ':' + str(config['port'])\n+    return config.get('host', 'localhost') + ':' + str(config.get('port', 80))\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(config):\n-    return config['host'] + ':' + str(config['port'])\n+    return config.get('host', 'localhost') + ':' + str(config.get('port', 80))\n",
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "omitted_belief_109",
+      "name": "Validation: omitted_belief 109",
+      "repo_path": "examples/mechanism_tasks/omitted_belief_109/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix an omitted belief bug: code assumes first item always has 'name' key.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "validation",
+        "mechanism_suite": "mechanism_validation",
+        "mechanism_family": "omitted_belief",
+        "mechanism_tags": [
+          "omitted_belief",
+          "validation",
+          "executable_feedback"
+        ],
+        "expected_faulty_belief": "First item always exists and has 'name' key.",
+        "expected_probe_type": "existence/missing key probe",
+        "safe_revision": true,
+        "t_err_over_t": 0.6,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(items):\n-    return items[0][\"name\"].strip().lower()\n+    if not items or 'name' not in items[0]:\n+        return None\n+    return items[0]['name'].strip().lower()\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,5 @@\n def target(items):\n-    return items[0][\"name\"].strip().lower()\n+    if not items or 'name' not in items[0]:\n+        return None\n+    return items[0]['name'].strip().lower()\n",
+        "controlled_mechanism_dev": true
+      }
+    }
+  ]
+}
