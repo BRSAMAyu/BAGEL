@@ -52,7 +52,7 @@ class TrustDomain:
     """
 
     def __init__(self, rules: list[TrustRule] | None = None) -> None:
-        self._rules = rules or list(DEFAULT_TRUST_RULES)
+        self._rules = rules if rules is not None else list(DEFAULT_TRUST_RULES)
         self._network_whitelist: set[str] = set()
 
     @classmethod

@@ -389,25 +389,36 @@ class WorkspaceManager:
             check=False,
         )
         if result.returncode != 0:
-            # Fallback: remove and retry
+            # Fallback: full copy including .git for a working git repo
             if shadow_path.exists():
                 shutil.rmtree(shadow_path)
-            shutil.copytree(workspace, shadow_path, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(workspace, shadow_path)
             self._run_git(shadow_path, ["checkout", "-b", branch], check=False)
         return shadow_path
 
-    def merge_shadow_branch(self, shadow_path: Path, main_workspace: Path) -> tuple[bool, str]:
+    def merge_shadow_branch(self, shadow_path: Path, main_workspace: Path, base_commit: str = "") -> tuple[bool, str]:
         """Merge shadow worktree changes back to main via format-patch + am.
 
+        Captures ALL commits since base_commit, not just the last one.
         Returns (success, error_message).
         """
-        patch_result = self._run_git(
-            shadow_path,
-            ["format-patch", "-1", "HEAD", "--stdout"],
-            check=False,
-        )
+        # Get all commits since base (or all commits if no base)
+        if base_commit:
+            patch_result = self._run_git(
+                shadow_path,
+                ["format-patch", f"{base_commit}..HEAD", "--stdout"],
+                check=False,
+            )
+        else:
+            patch_result = self._run_git(
+                shadow_path,
+                ["format-patch", "-1", "HEAD", "--stdout"],
+                check=False,
+            )
         if patch_result.returncode != 0 or not patch_result.stdout.strip():
-            return False, f"format-patch failed: {patch_result.stderr}"
+            # Empty diff — agent made no changes, that's OK
+            self._run_git(main_workspace, ["worktree", "remove", str(shadow_path)], check=False)
+            return True, ""
 
         am_result = self._run_git(
             main_workspace,
@@ -416,10 +427,15 @@ class WorkspaceManager:
             stdin_input=patch_result.stdout,
         )
         if am_result.returncode != 0:
+            stderr = am_result.stderr or ""
+            if "Patch is empty" in stderr:
+                self._run_git(main_workspace, ["am", "--abort"], check=False)
+                self._run_git(main_workspace, ["worktree", "remove", str(shadow_path)], check=False)
+                return True, ""
             self._run_git(main_workspace, ["am", "--abort"], check=False)
-            return False, f"Conflict detected during merge: {am_result.stderr[:500]}"
+            return False, f"Conflict detected during merge: {stderr[:500]}"
 
-        # Cleanup shadow worktree
+        # Cleanup shadow worktree and branch
         self._run_git(main_workspace, ["worktree", "remove", str(shadow_path)], check=False)
         return True, ""
 

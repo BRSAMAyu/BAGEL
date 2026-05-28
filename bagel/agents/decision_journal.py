@@ -107,16 +107,27 @@ class DecisionJournal:
         journal = cls()
         if not path.exists():
             return journal
-        data = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return journal
+        if not isinstance(data, list):
+            return journal
         for d in data:
-            entry = DecisionEntry.from_dict(d)
-            journal._entries.append(entry)
-            if entry.step_id.startswith("step_"):
-                try:
-                    num = int(entry.step_id.split("_")[1])
-                    journal._step_counter = max(journal._step_counter, num)
-                except (IndexError, ValueError):
-                    pass
+            if not isinstance(d, dict):
+                continue
+            try:
+                entry = DecisionEntry.from_dict(d)
+                journal._entries.append(entry)
+                if entry.step_id.startswith("step_"):
+                    try:
+                        num = int(entry.step_id.split("_")[1])
+                        journal._step_counter = max(journal._step_counter, num)
+                    except (IndexError, ValueError):
+                        pass
+            except (TypeError, KeyError):
+                continue
         return journal
 
     @property
