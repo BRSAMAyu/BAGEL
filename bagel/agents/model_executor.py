@@ -45,6 +45,13 @@ class ModelBackedExecutor:
             "task": task.model_dump(mode="json"),
             "contract": "Return exactly one BeliefCommit JSON object. Do not include markdown. The belief must be nominal, actionable, falsifiable, and pre-commit.",
             "required_identity_phase": "Use provisional fingerprint_status and intent fingerprint before any patch exists.",
+            "field_constraints": {
+                "supported_actions": "Must be a list of string action ids or an empty list. Never put action objects here.",
+                "dependencies": "Must be a list of string belief ids or an empty list.",
+                "evidence_refs": "Must be a list of string evidence ids and should include the task_id.",
+                "valid_while": "Must be a list of strings.",
+                "valid_while_structured": "Must be a list of JSON objects or an empty list.",
+            },
             "allowed_values": {
                 "risk_level": ["low", "medium", "high"],
                 "belief_type": [

@@ -39,6 +39,11 @@ class ASTSignatureExtractor(ast.NodeVisitor):
         args = []
         for arg in node.args.args:
             args.append(arg.arg)
+        if node.args.vararg:
+            args.append(f"*{node.args.vararg.arg}")
+        if node.args.kwarg:
+            args.append(f"**{node.args.kwarg.arg}")
+
         args_str = ", ".join(args)
         indent = "    " if self.current_class else ""
         self.signatures.append(f"{indent}async def {node.name}({args_str}):")
@@ -77,7 +82,7 @@ class RepoMapTool(Tool):
                     repo_map_lines.append(f"File: {rel_path} (Unparseable)")
                     repo_map_lines.append("")
         except Exception as e:
-            return ToolResult(False, "", f"Failed to build repo map: {e}")
+            return ToolResult(False, "", error=f"Failed to build repo map: {e}")
 
         output = "\n".join(repo_map_lines)
         
@@ -102,11 +107,11 @@ class GetDepsTool(Tool):
     def run(self, workspace: Path, args: dict[str, Any]) -> ToolResult:
         path_str = args.get("path")
         if not path_str:
-            return ToolResult(False, "", "Argument 'path' is required.")
+            return ToolResult(False, "", error="Argument 'path' is required.")
 
         target_file = workspace / path_str
         if not target_file.exists():
-            return ToolResult(False, "", f"File not found: {path_str}")
+            return ToolResult(False, "", error=f"File not found: {path_str}")
 
         # 1. Parse targets imports
         imports = []
@@ -121,7 +126,7 @@ class GetDepsTool(Tool):
                     if node.module:
                         imports.append(node.module)
         except Exception as e:
-            return ToolResult(False, "", f"Failed to parse target file imports: {e}")
+            return ToolResult(False, "", error=f"Failed to parse target file imports: {e}")
 
         # 2. Find who imports this target file (imported_by)
         imported_by = []
@@ -157,7 +162,7 @@ class GetDepsTool(Tool):
                 except Exception:
                     continue
         except Exception as e:
-            return ToolResult(False, "", f"Dependency reverse check failed: {e}")
+            return ToolResult(False, "", error=f"Dependency reverse check failed: {e}")
 
         output_lines = [
             f"Dependencies for: {path_str}",

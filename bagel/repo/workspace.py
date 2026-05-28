@@ -355,6 +355,13 @@ class WorkspaceManager:
         rev = self._run_git(workspace, ["rev-parse", "HEAD"])
         return rev.stdout.strip()
 
+    def create_workspace_checkpoint(self, workspace: Path, label: str) -> str:
+        return self.commit_snapshot(workspace, f"bagel checkpoint: {label}")
+
+    def restore_checkpoint(self, workspace: Path, commit_hash: str) -> None:
+        self._run_git(workspace, ["reset", "--hard", commit_hash])
+        self._run_git(workspace, ["clean", "-fd"])
+
     def create_shadow_workspace(self, workspace: Path, commit_hash: str, action_id: str) -> Path:
         shadow_root = (workspace.parent / "shadow_worktrees" / f"shadow_wt_{action_id}_{new_id('wt')}").resolve()
         shadow_root.parent.mkdir(parents=True, exist_ok=True)

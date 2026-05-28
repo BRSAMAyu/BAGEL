@@ -42,10 +42,47 @@ class ExperimentRunner:
             Optional budget enforcer to validate same-budget compliance.
             When provided, compliance data is attached to the report.
         """
+        # Load checkpoint if output_path is provided
+        checkpoint_path = None
+        completed_keys = set()
         results = []
+        
+        if output_path:
+            checkpoint_path = output_path.parent / f"{output_path.stem}_checkpoint.json"
+            if checkpoint_path.exists():
+                try:
+                    from bagel.schemas.task import TaskResult
+                    from pydantic import TypeAdapter
+                    checkpoint_data = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+                    serialized = checkpoint_data.get("results", [])
+                    adapter = TypeAdapter(list[TaskResult])
+                    results = adapter.validate_python(serialized)
+                    for r in results:
+                        agent_kind = r.metrics.get("baseline_kind") or "bagel_full"
+                        completed_keys.add((r.task_id, agent_kind))
+                except Exception:
+                    results = [] # ignore malformed checkpoint
+        
         for task in tasks:
             for agent in agents:
-                results.append(self.baselines.run(task, agent))
+                key = (task.task_id, agent.kind)
+                if key in completed_keys:
+                    continue
+                res = self.baselines.run(task, agent)
+                results.append(res)
+                
+                # Save checkpoint
+                if checkpoint_path:
+                    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+                    serialized = [r.model_dump(mode="json") for r in results]
+                    checkpoint_path.write_text(json.dumps({"results": serialized}, indent=2, default=str), encoding="utf-8")
+
+        # Delete checkpoint on successful completion
+        if checkpoint_path and checkpoint_path.exists():
+            try:
+                checkpoint_path.unlink()
+            except Exception:
+                pass
 
         metrics_table = summarize_results(results)
         report = ExperimentReport(results=results, metrics_table=metrics_table)
@@ -216,10 +253,10 @@ class ExperimentRunner:
 
             if pairs:
                 chi2, p_val = mcnemar_test(pairs)
-                wlt = paired_win_loss_tie(
-                    [r for r in results if (r.metrics.get("baseline_kind") or "bagel_full") == "bagel_full"],
-                    agent_res
-                )
+                wins = sum(1 for b_suc, a_suc in pairs if b_suc and not a_suc)
+                losses = sum(1 for b_suc, a_suc in pairs if not b_suc and a_suc)
+                ties = sum(1 for b_suc, a_suc in pairs if b_suc == a_suc)
+                wlt = {"win": wins, "loss": losses, "tie": ties}
                 comparisons[kind] = {
                     "mcnemar_chi2": chi2,
                     "mcnemar_p_value": p_val,
@@ -284,4 +321,3 @@ class ExperimentRunner:
         )
 
         return report
-

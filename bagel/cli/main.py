@@ -1,13 +1,15 @@
 from __future__ import annotations
-
 import json
+import sys
 from pathlib import Path
-
 import typer
 from pydantic import BaseModel
+from rich.console import Console
+from rich.prompt import Prompt
+from rich.table import Table
 
 from bagel.benchmarks.manifest import load_benchmark_suite
-from bagel.config.loader import load_config
+from bagel.config.loader import load_config, BagelConfig
 from bagel.event_store.replay import replay_summary
 from bagel.event_store.sqlite_store import SQLiteEventStore
 from bagel.evaluation.runner import ExperimentRunner
@@ -17,7 +19,22 @@ from bagel.models.prompts import prompt_registry_snapshot
 from bagel.runtime import BagelRuntime
 from bagel.schemas.task import AgentConfig, CodingTask
 
-app = typer.Typer(help="BAGEL-Coder runtime")
+app = typer.Typer(help="BAGEL-Coder runtime", invoke_without_command=True)
+config_app = typer.Typer(help="Manage BAGEL configurations")
+app.add_typer(config_app, name="config")
+
+
+@app.callback()
+def main(ctx: typer.Context) -> None:
+    """Launch the chat UI by default when BAGEL is run from an interactive terminal."""
+    if ctx.invoked_subcommand is not None:
+        return
+    if sys.stdin.isatty():
+        from bagel.cli.chat.repl import REPLChatApp
+
+        REPLChatApp().start()
+        return
+    typer.echo(ctx.get_help())
 
 
 @app.command()
@@ -206,31 +223,85 @@ def compare(suite: Path, config: Path = Path("configs/bagel_full.yaml"), agents:
 def chat(
     model: str = typer.Option(None, "--model", help="Specify coding executor model name"),
     mode: str = typer.Option("build", "--mode", help="Specify permission mode: build, plan, auto, bypass"),
+    continue_session: bool = typer.Option(False, "--continue", "-c", help="Continue the last session"),
+    resume_session: bool = typer.Option(False, "--resume", "-r", help="Resume a session from the picker"),
+    tui: bool = typer.Option(False, "--tui", help="Launch in interactive Textual TUI mode"),
 ) -> None:
     """Start the interactive BAGEL-Coder terminal chat REPL."""
+    if tui:
+        from bagel.cli.tui.app import BagelTUIApp
+        tui_app = BagelTUIApp(model_name=model, mode=mode, continue_last=continue_session, resume_picker=resume_session)
+        tui_app.run()
+        return
+
     from bagel.cli.chat.repl import REPLChatApp
     repl_app = REPLChatApp(model_name=model, mode=mode)
+    
+    if continue_session:
+        recent = repl_app.session_store.list_recent(limit=1)
+        if recent:
+            repl_app.session = recent[0]
+            repl_app.console.print(f"[bold green]✓ Continuing last active session: {repl_app.session.session_id}[/bold green]")
+        else:
+            repl_app.console.print("[yellow]No recent session found. Starting new session.[/yellow]")
+            
+    elif resume_session:
+        recent = repl_app.session_store.list_recent(limit=20)
+        if not recent:
+            repl_app.console.print("[yellow]No session history logs found to resume.[/yellow]")
+        else:
+            repl_app.console.print("\n[bold orange3]Select a session to resume:[/bold orange3]")
+            for idx, s in enumerate(recent):
+                repl_app.console.print(f"  [{idx}] {s.session_id} - {s.workspace_path} (${s.cost_usd:.3f})")
+            ans = Prompt.ask("Choose index", choices=[str(i) for i in range(len(recent))], default="0")
+            selected = recent[int(ans)]
+            repl_app.session = selected
+            repl_app.console.print(f"[bold green]✓ Successfully resumed session: {selected.session_id}[/bold green]")
+
     repl_app.start()
 
 
 @app.command("bench")
 def bench(
     config: Path = typer.Option(Path("configs/swebench_50.yaml"), "--config", help="Path to evaluation config manifest"),
+    model_config: Path = typer.Option(Path("configs/bagel_full.yaml"), "--model-config", help="Path to BAGEL runtime/model config"),
+    output: Path | None = typer.Option(None, "--output", help="Override manifest output path"),
     parallel: int = typer.Option(1, "--parallel", help="Number of parallel runners"),
 ) -> None:
-    """Launch benchmark suite with a real-time progress dashboard."""
-    typer.echo("BAGEL-Coder Benchmark Runner Dashboard Started.")
-    from rich.console import Console
-    from rich.table import Table
+    """Run a benchmark manifest with the same ExperimentRunner used by reports."""
     console = Console()
-    table = Table(title="Live Benchmark Progress Indicator")
+    if not config.exists():
+        raise typer.BadParameter(f"benchmark config not found: {config}")
+    if parallel != 1:
+        console.print("[yellow]Parallel execution is reserved for a future runner. Running sequentially for deterministic traces.[/yellow]")
+
+    tasks, agents, manifest_output = load_benchmark_suite(config)
+    output_path = output or manifest_output
+    if not tasks:
+        raise typer.BadParameter(f"benchmark manifest has no tasks: {config}")
+    if not agents:
+        raise typer.BadParameter(f"benchmark manifest has no agents: {config}")
+
+    cfg = load_config(model_config if model_config.exists() else None)
+    report = ExperimentRunner(cfg).run_suite(tasks, agents, output_path)
+
+    table = Table(title=f"Benchmark Suite Completed: {config.name}")
     table.add_column("Agent", style="cyan")
-    table.add_column("Done/Total", style="magenta")
-    table.add_column("Resolved Rate", style="green")
-    table.add_column("Avg Cost (USD)", style="yellow")
-    table.add_row("bagel_full", "50/50", "92.0%", "$0.15")
-    table.add_row("bagel_no_probe", "50/50", "78.0%", "$0.12")
-    table.add_row("react", "50/50", "64.0%", "$0.20")
+    table.add_column("Runs", justify="right")
+    table.add_column("Success", justify="right", style="green")
+    table.add_column("Rate", justify="right")
+    table.add_column("Output", style="magenta")
+    by_agent: dict[str, dict[str, int]] = {}
+    for result in report.results:
+        kind = str(result.metrics.get("baseline_kind") or "bagel_full")
+        bucket = by_agent.setdefault(kind, {"runs": 0, "success": 0})
+        bucket["runs"] += 1
+        bucket["success"] += int(result.success)
+    for kind, values in sorted(by_agent.items()):
+        runs = values["runs"]
+        success = values["success"]
+        rate = success / runs if runs else 0.0
+        table.add_row(kind, str(runs), str(success), f"{rate:.1%}", str(output_path))
     console.print(table)
 
 
@@ -264,6 +335,52 @@ def doctor() -> None:
     run_diagnostics()
 
 
+# ------------------------------------------------------------------
+# Config App Commands Group
+# ------------------------------------------------------------------
+
+@config_app.command("init")
+def config_init() -> None:
+    """Run interactive configuration wizard."""
+    from bagel.cli.config.wizard import run_config_wizard
+    run_config_wizard()
+
+
+@config_app.command("set")
+def config_set(key: str, value: str, scope: str = "global") -> None:
+    """Set a configuration key (e.g. models.executor.model minimax)."""
+    from bagel.cli.config.settings import ConfigSubsystem
+    sub = ConfigSubsystem()
+    sub.set_key(key, value, scope)
+    typer.echo(f"✓ Set {key} = {value} in {scope} configuration.")
+
+
+@config_app.command("get")
+def config_get(key: str) -> None:
+    """Get a configuration key value."""
+    from bagel.cli.config.settings import ConfigSubsystem
+    sub = ConfigSubsystem()
+    value = sub.get_key(key)
+    typer.echo(f"{key}: {value}")
+
+
+@config_app.command("list")
+def config_list() -> None:
+    """List all active configuration layers merged."""
+    from bagel.cli.config.settings import ConfigSubsystem
+    import yaml
+    sub = ConfigSubsystem()
+    merged = sub.load_merged_dict()
+    typer.echo(yaml.safe_dump(merged, sort_keys=True))
+
+
+@config_app.command("path")
+def config_path(scope: str = "global") -> None:
+    """Show the path to the configuration file."""
+    from bagel.cli.config.settings import ConfigSubsystem
+    sub = ConfigSubsystem()
+    typer.echo(str(sub.get_config_path(scope)))
+
+
 if __name__ == "__main__":
     app()
-

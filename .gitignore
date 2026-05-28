@@ -52,5 +52,9 @@ shadow_worktrees/
 .pip_cache_isolated/
 .cache_isolated/
 
+# Rust build artifacts
+bagel_native/target/
+bagel_native/Cargo.lock
+
 # Environment files (may contain API keys)
 .env

@@ -126,7 +126,7 @@ class ShadowGraphProjector:
 
         for src, dst, key, data in fig.graph.edges(keys=True, data=True):
             edge_type = data.get("edge_type")
-            if edge_type in {"depends_on", "supports", "uses", "contradicts", "falsifies", "observes"}:
+            if edge_type in {"depends_on", "supports", "uses", "contradicts", "falsifies", "observed"}:
                 edges.append(
                     ShadowEdge(
                         src=src,

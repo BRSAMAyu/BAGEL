@@ -58,12 +58,19 @@ class FIGStore:
         if belief.belief_id not in self.graph:
             self.add_belief(belief)
             return
+        updated_belief = belief.model_copy(update={"version": belief.version + 1})
         self.graph.nodes[belief.belief_id].update(
             node_type="belief",
-            status=belief.lifecycle_state,
-            payload=belief.model_dump(mode="json"),
+            status=updated_belief.lifecycle_state,
+            payload=updated_belief.model_dump(mode="json"),
         )
         self.version += 1
+
+    def delete_node(self, node_id: str) -> None:
+        """Remove a node and all its incident edges from the FIG."""
+        if node_id in self.graph:
+            self.graph.remove_node(node_id)
+            self.version += 1
 
     def add_action(self, action: ActionProposal) -> None:
         self._add_node(action.action_id, "action", action.status, action.model_dump(mode="json"))
@@ -115,10 +122,10 @@ class FIGStore:
     def selective_slice(self, context_budget_nodes: int = 32) -> "FIGStore":
         selected: list[str] = []
         priorities = [
-            lambda nid, data: data.get("node_type") == "belief" and data.get("status") == "challenged",
+            lambda nid, data: data.get("node_type") == "belief" and data.get("status") in {"challenged", "noise_disturbance"},
             lambda nid, data: data.get("node_type") == "feedback",
             lambda nid, data: data.get("node_type") == "action",
-            lambda nid, data: data.get("node_type") == "belief" and data.get("status") in {"nominal", "attributed"},
+            lambda nid, data: data.get("node_type") == "belief" and data.get("status") in {"nominal", "attributed", "revised"},
             lambda nid, data: data.get("node_type") == "probe",
         ]
         for predicate in priorities:
@@ -129,8 +136,33 @@ class FIGStore:
                         break
             if len(selected) >= context_budget_nodes:
                 break
+
+        # Expand selection to include immediate causal neighbors to prevent broken subgraphs
+        expanded = set(selected)
+        for node_id in selected:
+            data = self.graph.nodes[node_id]
+            node_type = data.get("node_type")
+            if node_type == "action":
+                # Add supporting beliefs
+                payload = data.get("payload", {})
+                for b_id in payload.get("supported_by_beliefs", []):
+                    if b_id in self.graph:
+                        expanded.add(b_id)
+            elif node_type == "feedback":
+                # Add related actions
+                payload = data.get("payload", {})
+                for a_id in payload.get("related_actions", []):
+                    if a_id in self.graph:
+                        expanded.add(a_id)
+            elif node_type == "belief":
+                # Add parent dependencies
+                payload = data.get("payload", {})
+                for dep in payload.get("dependencies", []):
+                    if dep in self.graph:
+                        expanded.add(dep)
+
         sliced = FIGStore()
-        sliced.graph = self.graph.subgraph(selected).copy()
+        sliced.graph = self.graph.subgraph(list(expanded)).copy()
         sliced.version = self.version
         return sliced
 

@@ -20,16 +20,16 @@ class ViewFileTool(Tool):
     def run(self, workspace: Path, args: dict[str, Any]) -> ToolResult:
         path_str = args.get("path")
         if not path_str:
-            return ToolResult(False, "", "Argument 'path' is required.")
+            return ToolResult(False, "", error="Argument 'path' is required.")
 
         file_path = workspace / path_str
         if not file_path.exists() or not file_path.is_file():
-            return ToolResult(False, "", f"File not found: {path_str}")
+            return ToolResult(False, "", error=f"File not found: {path_str}")
 
         try:
             content = file_path.read_text(encoding="utf-8")
         except Exception as e:
-            return ToolResult(False, "", f"Failed to read file: {e}")
+            return ToolResult(False, "", error=f"Failed to read file: {e}")
 
         lines = content.splitlines()
         total_lines = len(lines)
@@ -86,7 +86,7 @@ class SearchDirTool(Tool):
     def run(self, workspace: Path, args: dict[str, Any]) -> ToolResult:
         pattern = args.get("pattern")
         if not pattern:
-            return ToolResult(False, "", "Argument 'pattern' is required.")
+            return ToolResult(False, "", error="Argument 'pattern' is required.")
 
         results = []
         try:
@@ -103,7 +103,7 @@ class SearchDirTool(Tool):
                         # Skip binary/unreadable files silently
                         continue
         except Exception as e:
-            return ToolResult(False, "", f"Directory search failed: {e}")
+            return ToolResult(False, "", error=f"Directory search failed: {e}")
 
         # Sort by match count descending
         results.sort(key=lambda x: x[1], reverse=True)
@@ -144,16 +144,16 @@ class SearchFileTool(Tool):
         pattern = args.get("pattern")
 
         if not path_str or not pattern:
-            return ToolResult(False, "", "Arguments 'path' and 'pattern' are both required.")
+            return ToolResult(False, "", error="Arguments 'path' and 'pattern' are both required.")
 
         file_path = workspace / path_str
         if not file_path.exists() or not file_path.is_file():
-            return ToolResult(False, "", f"File not found: {path_str}")
+            return ToolResult(False, "", error=f"File not found: {path_str}")
 
         try:
             content = file_path.read_text(encoding="utf-8")
         except Exception as e:
-            return ToolResult(False, "", f"Failed to read file: {e}")
+            return ToolResult(False, "", error=f"Failed to read file: {e}")
 
         lines = content.splitlines()
         matches = []
@@ -187,7 +187,7 @@ class FindFileTool(Tool):
     def run(self, workspace: Path, args: dict[str, Any]) -> ToolResult:
         pattern = args.get("pattern")
         if not pattern:
-            return ToolResult(False, "", "Argument 'pattern' is required.")
+            return ToolResult(False, "", error="Argument 'pattern' is required.")
 
         matched_files = []
         try:
@@ -198,7 +198,7 @@ class FindFileTool(Tool):
                     if fnmatch.fnmatch(path.name, pattern) or fnmatch.fnmatch(rel_path, pattern):
                         matched_files.append(rel_path)
         except Exception as e:
-            return ToolResult(False, "", f"Failed to walk directory: {e}")
+            return ToolResult(False, "", error=f"Failed to walk directory: {e}")
 
         if not matched_files:
             return ToolResult(True, "No matching files found.", metadata={"files": []})

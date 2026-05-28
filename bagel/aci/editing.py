@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import shutil
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -44,30 +45,30 @@ class StrReplaceTool(Tool):
         new_str = args.get("new_str")
 
         if not path_str or old_str is None or new_str is None:
-            return ToolResult(False, "", "Arguments 'path', 'old_str', and 'new_str' are all required.")
+            return ToolResult(False, "", error="Arguments 'path', 'old_str', and 'new_str' are all required.")
 
         file_path = workspace / path_str
         if not file_path.exists() or not file_path.is_file():
-            return ToolResult(False, "", f"File not found: {path_str}")
+            return ToolResult(False, "", error=f"File not found: {path_str}")
 
         try:
             original_content = file_path.read_text(encoding="utf-8")
         except Exception as e:
-            return ToolResult(False, "", f"Failed to read file: {e}")
+            return ToolResult(False, "", error=f"Failed to read file: {e}")
 
         # Check uniqueness
         occurrences = original_content.count(old_str)
         if occurrences == 0:
             return ToolResult(
-                False, "", f"Error: 'old_str' not found in {path_str}. Make sure it matches exactly (check indentation and spaces)."
+                False, "", error=f"Error: 'old_str' not found in {path_str}. Make sure it matches exactly (check indentation and spaces)."
             )
         elif occurrences > 1:
             return ToolResult(
-                False, "", f"Error: 'old_str' matched {occurrences} times in {path_str}. Add more surrounding context to make it unique."
+                False, "", error=f"Error: 'old_str' matched {occurrences} times in {path_str}. Add more surrounding context to make it unique."
             )
 
         # Create backup
-        backup_path = file_path.with_suffix(file_path.suffix + ".bak")
+        backup_path = file_path.with_suffix(f"{file_path.suffix}.{uuid.uuid4().hex[:8]}.bak")
         shutil.copy2(file_path, backup_path)
 
         try:
@@ -81,7 +82,7 @@ class StrReplaceTool(Tool):
                 # Revert to backup
                 shutil.copy2(backup_path, file_path)
                 return ToolResult(
-                    False, "", f"Reverted edit due to compilation/syntax error:\n{err}"
+                    False, "", error=f"Reverted edit due to compilation/syntax error:\n{err}"
                 )
 
             # Generate diff preview
@@ -106,7 +107,7 @@ class StrReplaceTool(Tool):
             # Emergency revert
             if backup_path.exists():
                 shutil.copy2(backup_path, file_path)
-            return ToolResult(False, "", f"An error occurred during str_replace: {e}")
+            return ToolResult(False, "", error=f"An error occurred during str_replace: {e}")
         finally:
             if backup_path.exists():
                 backup_path.unlink()
@@ -129,33 +130,33 @@ class InsertTool(Tool):
 
         if not path_str or after_line is None or new_str is None:
             return ToolResult(
-                False, "", "Arguments 'path', 'after_line', and 'new_str' are all required."
+                False, "", error="Arguments 'path', 'after_line', and 'new_str' are all required."
             )
 
         file_path = workspace / path_str
         if not file_path.exists() or not file_path.is_file():
-            return ToolResult(False, "", f"File not found: {path_str}")
+            return ToolResult(False, "", error=f"File not found: {path_str}")
 
         try:
             after_line_val = int(after_line)
         except ValueError:
-            return ToolResult(False, "", "Argument 'after_line' must be a valid integer.")
+            return ToolResult(False, "", error="Argument 'after_line' must be a valid integer.")
 
         try:
             original_content = file_path.read_text(encoding="utf-8")
         except Exception as e:
-            return ToolResult(False, "", f"Failed to read file: {e}")
+            return ToolResult(False, "", error=f"Failed to read file: {e}")
 
         lines = original_content.splitlines()
         total_lines = len(lines)
 
         if after_line_val < 0 or after_line_val > total_lines:
             return ToolResult(
-                False, "", f"Argument 'after_line' ({after_line_val}) is out of range. File has {total_lines} lines."
+                False, "", error=f"Argument 'after_line' ({after_line_val}) is out of range. File has {total_lines} lines."
             )
 
         # Create backup
-        backup_path = file_path.with_suffix(file_path.suffix + ".bak")
+        backup_path = file_path.with_suffix(f"{file_path.suffix}.{uuid.uuid4().hex[:8]}.bak")
         shutil.copy2(file_path, backup_path)
 
         try:
@@ -175,7 +176,7 @@ class InsertTool(Tool):
                 # Revert to backup
                 shutil.copy2(backup_path, file_path)
                 return ToolResult(
-                    False, "", f"Reverted edit due to compilation/syntax error:\n{err}"
+                    False, "", error=f"Reverted edit due to compilation/syntax error:\n{err}"
                 )
 
             # Generate diff preview
@@ -200,7 +201,7 @@ class InsertTool(Tool):
             # Emergency revert
             if backup_path.exists():
                 shutil.copy2(backup_path, file_path)
-            return ToolResult(False, "", f"An error occurred during insert: {e}")
+            return ToolResult(False, "", error=f"An error occurred during insert: {e}")
         finally:
             if backup_path.exists():
                 backup_path.unlink()

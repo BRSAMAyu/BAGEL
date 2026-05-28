@@ -47,6 +47,7 @@ EXTENSION_EVENT_TYPES: set[str] = {
     "IterationStarted",
     "IterationEnded",
     "ProbeResultReceived",
+    "AutomaticRollbackExecuted",
 }
 
 EVENT_TYPES: set[str] = REQUIRED_EVENT_TYPES | EXTENSION_EVENT_TYPES

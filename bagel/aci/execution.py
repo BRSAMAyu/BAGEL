@@ -81,8 +81,11 @@ class RunTestsTool(Tool):
             else:
                 summary += f"\n=== Raw Output ===\n" + "\n".join(raw_lines)
 
-            passed_count = stdout_str.count(" . ") + stdout_str.count("PASSED")
-            failed_count = stdout_str.count(" F ") + stdout_str.count("FAILED")
+            import re
+            passed_match = re.search(r"(\d+)\s+passed", stdout_str)
+            failed_match = re.search(r"(\d+)\s+failed", stdout_str)
+            passed_count = int(passed_match.group(1)) if passed_match else (stdout_str.count(" . ") + stdout_str.count("PASSED"))
+            failed_count = int(failed_match.group(1)) if failed_match else (stdout_str.count(" F ") + stdout_str.count("FAILED"))
 
             metadata = {
                 "exit_code": exit_code,
@@ -98,9 +101,9 @@ class RunTestsTool(Tool):
             )
 
         except subprocess.TimeoutExpired:
-            return ToolResult(False, "", f"Test run timed out after {timeout} seconds.")
+            return ToolResult(False, "", error=f"Test run timed out after {timeout} seconds.")
         except Exception as e:
-            return ToolResult(False, "", f"Failed to run tests: {e}")
+            return ToolResult(False, "", error=f"Failed to run tests: {e}")
 
 
 class RunCommandTool(Tool):
@@ -116,13 +119,25 @@ class RunCommandTool(Tool):
     def run(self, workspace: Path, args: dict[str, Any]) -> ToolResult:
         command = args.get("command")
         if not command:
-            return ToolResult(False, "", "Argument 'command' is required.")
+            return ToolResult(False, "", error="Argument 'command' is required.")
 
-        # Block malicious or disallowed command patterns
-        blocked = ["curl ", "wget ", "ping ", "ssh ", "rm -rf /", "dd ", "shred "]
-        for item in blocked:
-            if item in command:
-                return ToolResult(False, "", f"Command rejected: contains disallowed sub-command '{item}'")
+        # Block malicious or disallowed command patterns using robust unquoting and shlex token analysis
+        import shlex
+        try:
+            normalized = command.replace("'", "").replace('"', "").replace("\\", "")
+            tokens = shlex.split(normalized)
+            for token in tokens:
+                basename = Path(token).name.lower()
+                if basename in {"curl", "wget", "ping", "ssh", "shred", "reboot", "shutdown"}:
+                    return ToolResult(False, "", error=f"Command rejected: contains disallowed executable '{basename}'")
+        except Exception:
+            pass
+
+        # Substring backup checks on normalized commands
+        normalized_lower = command.lower().replace("'", "").replace('"', "").replace("\\", "").replace(" ", "")
+        for item in ["curl", "wget", "ping", "ssh", "rm-rf/", "dd", "shred"]:
+            if item in normalized_lower:
+                return ToolResult(False, "", error=f"Command rejected: contains disallowed pattern '{item}'")
 
         env = dict(os.environ)
         # Unset compilation environment variables to ensure compatibility on Mac build chains
@@ -175,6 +190,6 @@ class RunCommandTool(Tool):
             )
 
         except subprocess.TimeoutExpired:
-            return ToolResult(False, "", "Command timed out after 60 seconds.")
+            return ToolResult(False, "", error="Command timed out after 60 seconds.")
         except Exception as e:
-            return ToolResult(False, "", f"Failed to execute command: {e}")
+            return ToolResult(False, "", error=f"Failed to execute command: {e}")

@@ -49,6 +49,18 @@ class EventType(StrEnum):
     ModelCallRecorded = "ModelCallRecorded"
     PromptRegistrySnapshot = "PromptRegistrySnapshot"
     TiebreakerProbeInconclusive = "TiebreakerProbeInconclusive"
+    AutomaticRollbackExecuted = "AutomaticRollbackExecuted"
+    ShadowWorkspaceCreated = "ShadowWorkspaceCreated"
+    StaleActionReactivated = "StaleActionReactivated"
+    RepoMetadataDetected = "RepoMetadataDetected"
+    DependencyInstallDetected = "DependencyInstallDetected"
+    BenchmarkStarted = "BenchmarkStarted"
+    BenchmarkFinished = "BenchmarkFinished"
+    BudgetPartitionUpdated = "BudgetPartitionUpdated"
+    BudgetExhausted = "BudgetExhausted"
+    ModelCallRetried = "ModelCallRetried"
+    IterationStarted = "IterationStarted"
+    IterationEnded = "IterationEnded"
 
 
 def new_id(prefix: str) -> str:

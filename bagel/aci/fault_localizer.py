@@ -51,7 +51,18 @@ class FaultLocalizer:
         # 2. Extract keywords from task description
         # Matches typical class, function, or file names like "broadcast", "parser.py", "apply_row"
         words = re.findall(r'\b[A-Za-z_][A-Za-z0-9_\.]*\b', task_description)
-        keywords = {w for w in words if len(w) > 3}
+        exclusions = {
+            # Python keywords
+            "if", "in", "or", "is", "for", "def", "try", "and", "not", "as", "with", "from",
+            "elif", "else", "except", "pass", "return", "class", "import", "while", "lambda",
+            "assert", "break", "continue", "del", "finally", "global", "nonlocal", "raise",
+            "yield", "async", "await",
+            # Common short english stop words that are never programming symbols
+            "to", "of", "on", "at", "by", "an", "the", "but", "are", "was", "were", "has", "had",
+            "his", "her", "its", "our", "you", "she", "he", "we", "us", "my", "me", "so", "no",
+            "go", "do"
+        }
+        keywords = {w for w in words if len(w) >= 2 and w not in exclusions and not w.isdigit()}
 
         # Check all python files in workspace for keyword matches
         try:

@@ -37,6 +37,7 @@ from bagel.core.ids import (
     new_task_id,
     reset_counters,
 )
+from bagel.event_store.events import EVENT_TYPES
 from bagel.schemas.base import EventType, sha256_file, sha256_text
 
 
@@ -231,8 +232,8 @@ class TestErrorClasses:
 # ---------------------------------------------------------------------------
 
 class TestEventType:
-    def test_event_type_has_32_values(self):
-        assert len(EventType) == 32
+    def test_event_type_registry_matches_event_store(self):
+        assert {member.value for member in EventType} == EVENT_TYPES
 
     def test_core_event_types_exist(self):
         expected = [
@@ -286,6 +287,18 @@ class TestEventType:
             "ModelCallRecorded",
             "PromptRegistrySnapshot",
             "TiebreakerProbeInconclusive",
+            "AutomaticRollbackExecuted",
+            "ShadowWorkspaceCreated",
+            "StaleActionReactivated",
+            "RepoMetadataDetected",
+            "DependencyInstallDetected",
+            "BenchmarkStarted",
+            "BenchmarkFinished",
+            "BudgetPartitionUpdated",
+            "BudgetExhausted",
+            "ModelCallRetried",
+            "IterationStarted",
+            "IterationEnded",
         ]
         for name in misc:
             assert name in EventType.__members__, f"Missing misc EventType: {name}"

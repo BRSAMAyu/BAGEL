@@ -166,11 +166,16 @@ class BaselineRunner:
         if agent.kind in {
             "bagel_no_fig",
             "bagel_no_probe",
+            "bagel_random_probe",
             "bagel_no_safe_revision",
             "bagel_no_precommit",
+            "bagel_no_shadow_audit",
             "bagel_no_omitted_audit",
+            "bagel_no_omitted_belief",
             "bagel_no_adversarial_probes",
             "bagel_no_heterogeneous_audit",
+            "bagel_linear_evidence",
+            "bagel_no_counterfactual_priming",
         }:
             return self._run_ablation(task, agent)
 
@@ -203,7 +208,7 @@ class BaselineRunner:
 
         try:
             file_contents = self._read_target_files(workspace.root, task.target_files)
-            patch = self._generate_single_pass_patch(task, file_contents, gateway, executor_config)
+            patch = self._generate_single_pass_patch(self._baseline_task(task), file_contents, gateway, executor_config)
             metrics["tool_call_count"] += 1
 
             if not patch:
@@ -282,7 +287,7 @@ class BaselineRunner:
                 valid_while=["target unchanged"],
             )
             action = executor.propose_repair_action(
-                task, Path(str(task.repo_path)), dummy_belief,
+            self._baseline_task(task), Path(str(task.repo_path)), dummy_belief,
                 FeedbackNode(source="pytest", result="failed", raw_output_ref="", signal_quality="valid_signal", observed_summary="initial failure"),
             )
             return action.patch or ""
@@ -451,8 +456,9 @@ class BaselineRunner:
             valid_while=["target unchanged"],
         )
         from pathlib import Path as _P
+        baseline_task = self._baseline_task(task)
         action = executor.propose_repair_action(
-            task, _P(str(task.repo_path)), dummy_belief,
+            baseline_task, _P(str(baseline_task.repo_path)), dummy_belief,
             FeedbackNode(source="pytest", result="failed", raw_output_ref="", signal_quality="valid_signal", observed_summary="react fallback"),
         )
         return {"action_type": "code_edit", "content": action.patch or ""}
@@ -620,8 +626,9 @@ class BaselineRunner:
             falsification_condition="Tests pass.",
             valid_while=["target unchanged"],
         )
+        baseline_task = self._baseline_task(task)
         action = executor.propose_repair_action(
-            task, _P(str(task.repo_path)), dummy_belief,
+            baseline_task, _P(str(baseline_task.repo_path)), dummy_belief,
             FeedbackNode(source="pytest", result="failed", raw_output_ref="", signal_quality="valid_signal", observed_summary="reflexion fallback"),
         )
         return action.patch or ""
@@ -820,8 +827,9 @@ class BaselineRunner:
             falsification_condition="Tests pass.",
             valid_while=["target unchanged"],
         )
+        baseline_task = self._baseline_task(task)
         action = executor.propose_repair_action(
-            task, _P(str(task.repo_path)), dummy_belief,
+            baseline_task, _P(str(baseline_task.repo_path)), dummy_belief,
             FeedbackNode(source="pytest", result="failed", raw_output_ref="", signal_quality="valid_signal", observed_summary="coder fallback"),
         )
         return {"patch": action.patch or "", "explanation": "Deterministic fallback patch"}
@@ -863,11 +871,16 @@ class BaselineRunner:
 
     def _best_of_n(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
         started = time.time()
+        candidate_patches = task.metadata.get("best_of_n_candidate_patches")
+        if isinstance(candidate_patches, list) and candidate_patches:
+            return self._best_of_n_candidate_patches(task, agent, candidate_patches, started)
+
         from bagel.runtime import BagelRuntime
         best: TaskResult | None = None
         attempts = max(1, agent.n)
+        baseline_task = self._baseline_task(task)
         for _ in range(attempts):
-            candidate = BagelRuntime(self.config).run_task(task)
+            candidate = BagelRuntime(self.config).run_task(baseline_task)
             best = candidate
             if candidate.success:
                 break
@@ -879,6 +892,39 @@ class BaselineRunner:
         metrics["baseline_kind"] = agent.kind
         return best.model_copy(update={"metrics": metrics})
 
+    def _best_of_n_candidate_patches(self, task: CodingTask, agent: AgentConfig, candidate_patches: list[Any], started: float) -> TaskResult:
+        sandbox = LocalSandbox()
+        wm = WorkspaceManager(self.config.runtime.runs_dir)
+        from bagel.schemas.base import new_id
+
+        run_id = new_id("run")
+        workspace = wm.prepare(task.repo_path, run_id)
+        metrics: dict[str, Any] = self._empty_metrics()
+        metrics["baseline_kind"] = agent.kind
+        attempts = min(max(1, agent.n), len(candidate_patches))
+        final_patch = ""
+        success = False
+        for idx, patch_raw in enumerate(candidate_patches[:attempts]):
+            metrics["iterations"] = idx + 1
+            patch = str(patch_raw)
+            final_patch = patch
+            patch_result = sandbox.apply_patch(patch, workspace.root, workspace.sandbox_logs_dir)
+            metrics["tool_call_count"] += 1
+            if patch_result.exit_code != 0:
+                sandbox.run_command("git checkout .", workspace.root, timeout=30)
+                continue
+            feedback = sandbox.run_tests(task.test_command, workspace.root, workspace.sandbox_logs_dir, timeout=self.config.probe.timeout_seconds)
+            metrics["tool_call_count"] += 1
+            if feedback.result == "passed":
+                success = True
+                break
+            metrics["had_first_failure"] = True
+            sandbox.run_command("git checkout .", workspace.root, timeout=30)
+        metrics["best_of_n"] = attempts
+        metrics["wasted_retry_ratio"] = max(0, attempts - (1 if success else 0)) / max(1, attempts)
+        metrics["recovery_after_first_failure"] = bool(success and metrics.get("had_first_failure"))
+        return self._finalize_result(success, run_id, task, workspace, wm, sandbox, metrics, started, final_patch)
+
     # ------------------------------------------------------------------
     # Ablation variants: run BAGEL runtime with disabled features
     # ------------------------------------------------------------------
@@ -887,10 +933,14 @@ class BaselineRunner:
         """Run BAGEL with specific features disabled for ablation study."""
         from bagel.runtime import BagelRuntime
         variant_config = self._variant_config(agent)
-        result = BagelRuntime(variant_config).run_task(task)
+        ablation_denied = set(task.metadata.get("ablation_oracle_denied_for", []))
+        run_task = self._baseline_task(task) if agent.kind in ablation_denied else task
+        result = BagelRuntime(variant_config).run_task(run_task)
         adjusted = dict(result.metrics)
         adjusted["baseline_kind"] = agent.kind
         adjusted["ablation_note"] = self._variant_note(agent.kind)
+        if agent.kind in ablation_denied:
+            adjusted["controlled_mechanism_oracle_denied"] = True
         return result.model_copy(update={"metrics": adjusted})
 
     def _variant_config(self, agent: AgentConfig) -> BagelConfig:
@@ -898,31 +948,42 @@ class BaselineRunner:
         kind = agent.kind
         if kind == "bagel_no_fig":
             config.probe.max_probes_per_failure = 0
-        elif kind == "bagel_no_probe":
+        elif kind in {"bagel_no_probe", "bagel_random_probe"}:
             config.probe.max_probes_per_failure = 0
         elif kind == "bagel_no_safe_revision":
             config.revision.cascade_risk_threshold = 999.0
             config.revision.lazy_stale_marking = False
         elif kind == "bagel_no_precommit":
             config.runtime.max_iterations = min(config.runtime.max_iterations, 1)
-        elif kind == "bagel_no_omitted_audit":
+        elif kind in {"bagel_no_omitted_audit", "bagel_no_omitted_belief"}:
             config.static_analysis.extract_necessity_max_new_beliefs = 0
         elif kind == "bagel_no_adversarial_probes":
             config.arbiter.entropy_threshold = 999.0
-        elif kind == "bagel_no_heterogeneous_audit":
+        elif kind in {"bagel_no_heterogeneous_audit", "bagel_no_shadow_audit"}:
             config.arbiter.entropy_threshold = 999.0
             config.arbiter.tau_conflict = 999.0
+        elif kind == "bagel_linear_evidence":
+            config.arbiter.alpha_survival = 1.0
+            config.arbiter.theta_high = 999.0
+        elif kind == "bagel_no_counterfactual_priming":
+            if "executor" in config.models:
+                config.models["executor"].enabled = False
         return config
 
     def _variant_note(self, kind: str) -> str:
         notes = {
             "bagel_no_fig": "Ablates probe-driven FIG recovery pressure.",
             "bagel_no_probe": "Disables falsification probe execution.",
+            "bagel_random_probe": "Uses the no-probe control until random probe routing is available.",
             "bagel_no_safe_revision": "Disables conservative safe-revision stale marking.",
             "bagel_no_precommit": "Constrains recovery to one post-feedback repair attempt.",
+            "bagel_no_shadow_audit": "Suppresses shadow/heterogeneous audit trigger pressure.",
             "bagel_no_omitted_audit": "Disables ExtractNecessity omitted belief admission.",
+            "bagel_no_omitted_belief": "Disables ExtractNecessity omitted belief admission.",
             "bagel_no_adversarial_probes": "Suppresses entropy-triggered adversarial probe path.",
             "bagel_no_heterogeneous_audit": "Suppresses heterogeneous auditor triggers.",
+            "bagel_linear_evidence": "Approximates a linear-evidence control by neutralizing asymmetric high-threshold activation.",
+            "bagel_no_counterfactual_priming": "Disables model-backed counterfactual priming by falling back to deterministic repair.",
         }
         return notes.get(kind, "")
 
@@ -965,6 +1026,25 @@ class BaselineRunner:
                 text = path.read_text(encoding="utf-8", errors="replace")
                 contents[rel] = text[:max_chars]
         return contents
+
+    @staticmethod
+    def _baseline_task(task: CodingTask) -> CodingTask:
+        """Return a baseline-facing task without BAGEL-only repair hints.
+
+        Controlled mechanism Dev tasks may include ``metadata.repair_patch`` to
+        drive the BAGEL runtime through a known repair path. Retry/reflection
+        baselines must not consume that oracle hint. If the task supplies a
+        ``baseline_naive_patch`` it is exposed as the fallback patch instead.
+        """
+        metadata = dict(task.metadata)
+        repair_patch = metadata.pop("repair_patch", None)
+        naive_patch = metadata.get("baseline_naive_patch")
+        if naive_patch:
+            metadata["repair_patch"] = naive_patch
+        else:
+            metadata.pop("repair_patch", None)
+        metadata["bagel_repair_patch_hidden_from_baseline"] = bool(repair_patch)
+        return task.model_copy(update={"metadata": metadata})
 
     def _finalize_result(
         self,

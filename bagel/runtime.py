@@ -81,7 +81,14 @@ class BagelRuntime:
         run_id = new_id("run")
         workspace = self.workspace_manager.prepare(task.repo_path, run_id)
         store = SQLiteEventStore(workspace.run_dir / "events.sqlite")
-        fig = FIGStore()
+        self.latest_fig = fig = FIGStore()
+        self.latest_workspace = workspace
+        context_manager = ContextManager()
+        tools = [
+            ViewFileTool(), SearchDirTool(), SearchFileTool(), FindFileTool(),
+            StrReplaceTool(), InsertTool(), RunTestsTool(), RunCommandTool(),
+            RepoMapTool(), GetDepsTool()
+        ]
         metrics: dict[str, Any] = {
             "final_success_rate": 0.0,
             "first_pass_success_rate": 0.0,
@@ -118,6 +125,10 @@ class BagelRuntime:
 
             # -- Phase 0: Propose initial beliefs --
             belief = self.executor.propose_initial_belief(task, fig)
+            if not belief.valid_while_structured:
+                belief = belief.model_copy(update={
+                    "valid_while_structured": [{"file": f, "exists": True} for f in task.target_files]
+                })
             fig.add_belief(belief)
             self._event(store, run_id, task.task_id, fig, EventType.BeliefCommitted, belief.model_dump(mode="json"), actor="executor")
             # Propose context beliefs
@@ -133,6 +144,10 @@ class BagelRuntime:
             # -- Phase 1: Initial test run --
             test_action = self.executor.propose_test_action(task, belief.belief_id)
             test_action = self._materialize_action(test_action, workspace, belief)
+            # Backfill belief identity from initial test execution
+            from bagel.agents.executor import backfill_belief_identity
+            updated_belief, is_mismatch = backfill_belief_identity(belief, test_action, self.static, workspace.root)
+            fig.update_belief(updated_belief)
             fig.add_action(test_action)
             self._event(store, run_id, task.task_id, fig, EventType.ActionProposed, test_action.model_dump(mode="json"), actor="executor")
 
@@ -158,6 +173,20 @@ class BagelRuntime:
                 iteration += 1
                 metrics["iterations"] = iteration
 
+                # Check valid_while_structured constraints
+                for active in list(fig.active_beliefs()):
+                    for cond in active.valid_while_structured:
+                        if cond.get("exists") and cond.get("file"):
+                            file_path = workspace.root / cond.get("file")
+                            if not file_path.exists():
+                                # Target file deleted or not found, stale it
+                                staled = active.model_copy(update={
+                                    "lifecycle_state": "stale",
+                                    "invalidated_by": list(set(active.invalidated_by + ["file_deleted"]))
+                                })
+                                fig.update_belief(staled)
+                                self._event(store, run_id, task.task_id, fig, "BeliefStaledByStructureConstraint", {"belief_id": active.belief_id, "file": cond.get("file")}, actor="runtime")
+
                 # Budget pre-check: wall clock
                 elapsed = time.time() - started
                 if elapsed >= max_wall_time:
@@ -182,6 +211,23 @@ class BagelRuntime:
                 metrics.update(cycle["metrics"])
                 decision: ArbiterDecision = cycle["decision"]
                 safe = cycle["safe"]
+
+                # Track cascade failure rate (max affected_ratio from safe breakdowns)
+                if safe and safe.breakdowns:
+                    max_ratio = max(item.affected_ratio for item in safe.breakdowns)
+                    metrics["cascade_failure_rate"] = max(metrics.get("cascade_failure_rate", 0.0), max_ratio)
+
+                # Automatic Safe Revision Rollback on Safety violations
+                if safe and not safe.is_safe:
+                    rollback_target = workspace.initial_commit
+                    executed_actions = [a for a in fig.actions() if a.status == "executed" and a.parent_workspace_snapshot]
+                    if executed_actions:
+                        rollback_target = executed_actions[-1].parent_workspace_snapshot
+                    self.workspace_manager.restore_checkpoint(workspace.root, rollback_target)
+                    self._event(store, run_id, task.task_id, fig, EventType.AutomaticRollbackExecuted, {
+                        "rollback_target_commit": rollback_target,
+                        "reason": f"Safe revision safety thresholds violated. Status: {safe.status}"
+                    }, actor="safe_revision")
 
                 # -- Handle arbiter decision --
                 if decision.decision == "stop_failure":
@@ -224,7 +270,7 @@ class BagelRuntime:
                     # After stale marking, re-propose and retry
                     target = decision.target_beliefs[0] if decision.target_beliefs else belief.belief_id
                     target_belief = next((item for item in fig.active_beliefs() if item.belief_id == target), belief)
-                    feedback = self._retry_repair(run_id, task, workspace, store, fig, metrics, target_belief, feedback)
+                    feedback = self._retry_repair(run_id, task, workspace, store, fig, metrics, target_belief, feedback, context_manager, tools)
                     if feedback.result == "passed":
                         metrics["recovery_after_first_failure"] = True
                         self._mark_all_survived(store, run_id, task, fig, reason="stale_recovery_success")
@@ -236,7 +282,7 @@ class BagelRuntime:
                 target = decision.target_beliefs[0] if decision.target_beliefs else belief.belief_id
                 target_belief = next((item for item in fig.active_beliefs() if item.belief_id == target), belief)
 
-                feedback = self._retry_repair(run_id, task, workspace, store, fig, metrics, target_belief, feedback)
+                feedback = self._retry_repair(run_id, task, workspace, store, fig, metrics, target_belief, feedback, context_manager, tools)
                 if feedback.result == "passed":
                     metrics["recovery_after_first_failure"] = True
                     self._mark_all_survived(store, run_id, task, fig, reason="repair_success")
@@ -254,6 +300,9 @@ class BagelRuntime:
                 return self._finalize(False, run_id, task, workspace, fig, store, metrics, started)
 
             return self._finalize(True, run_id, task, workspace, fig, store, metrics, started)
+        except KeyboardInterrupt:
+            self._event(store, run_id, task.task_id, fig, "GracefulShutdownTriggered", {"reason": "KeyboardInterrupt"}, actor="runtime")
+            return self._finalize(False, run_id, task, workspace, fig, store, metrics, started)
         finally:
             store.close()
 
@@ -267,18 +316,12 @@ class BagelRuntime:
         metrics: dict[str, Any],
         target_belief: BeliefCommit,
         prev_feedback: FeedbackNode,
+        context_manager: ContextManager,
+        tools: list[Any],
     ) -> FeedbackNode:
         """Propose, execute, and evaluate a repair action. Returns the new feedback."""
-        # Initialize context manager and tools
-        context_manager = ContextManager()
         if prev_feedback and prev_feedback.observed_summary:
             context_manager.record_error({"message": prev_feedback.observed_summary})
-
-        tools = [
-            ViewFileTool(), SearchDirTool(), SearchFileTool(), FindFileTool(),
-            StrReplaceTool(), InsertTool(), RunTestsTool(), RunCommandTool(),
-            RepoMapTool(), GetDepsTool()
-        ]
 
         executor_config = self.config.models.get("executor")
         augmented_executor = ToolAugmentedExecutor(
@@ -291,9 +334,13 @@ class BagelRuntime:
             task, target_belief, workspace.root, tools, context_manager, max_tool_calls=10
         )
         repair_action = self._materialize_action(repair_action, workspace, target_belief)
+        # Backfill belief identity from repair action execution
+        from bagel.agents.executor import backfill_belief_identity
+        updated_belief, is_mismatch = backfill_belief_identity(target_belief, repair_action, self.static, workspace.root)
+        fig.update_belief(updated_belief)
         fig.add_action(repair_action)
         self._event(store, run_id, task.task_id, fig, EventType.ActionRegenerated, repair_action.model_dump(mode="json"), actor="executor")
-        self._record_model_calls(store, run_id, task.task_id, fig, "executor")
+        self._record_model_calls(store, run_id, task.task_id, fig, "executor", executor=augmented_executor)
         metrics["token_cost"] = self._model_token_total
         metrics["model_cost_usd"] = self._model_cost_total
         if repair_action.risk == "high":
@@ -435,6 +482,13 @@ class BagelRuntime:
                     self._event(store, run_id, task.task_id, fig, EventType.SignalQualityLabeled, {"feedback_id": result.feedback.feedback_id, "signal_quality": result.feedback.signal_quality}, actor="probe_engine")
                     if result.feedback.signal_quality == "noisy_signal" and result.feedback.volatility_index > 0:
                         self._event(store, run_id, task.task_id, fig, EventType.TiebreakerProbeInconclusive, {"probe_id": probe.probe_id, "volatility_index": result.feedback.volatility_index}, actor="probe_engine")
+                        # Transition targeted beliefs to "noise_disturbance"
+                        for b_id in probe.target_beliefs:
+                            for active in fig.active_beliefs():
+                                if active.belief_id == b_id:
+                                    updated = active.model_copy(update={"lifecycle_state": "noise_disturbance"})
+                                    fig.update_belief(updated)
+                                    self._event(store, run_id, task.task_id, fig, EventType.BeliefRevised, {"belief": updated.model_dump(mode="json"), "reason": "inconclusive_tiebreaker_probe"}, actor="runtime")
                     for generated in result.generated_files:
                         generated_path = Path(generated)
                         if generated_path.exists():
@@ -458,7 +512,10 @@ class BagelRuntime:
             for belief_id in safe.target_beliefs:
                 for belief in fig.active_beliefs():
                     if belief.belief_id == belief_id:
-                        staled = belief.model_copy(update={"lifecycle_state": "stale"})
+                        staled = belief.model_copy(update={
+                            "lifecycle_state": "stale",
+                            "invalidated_by": list(set(belief.invalidated_by + safe.stale_actions))
+                        })
                         fig.update_belief(staled)
                         self._event(store, run_id, task.task_id, fig, EventType.BeliefStaled, {"belief": staled.model_dump(mode="json"), "stale_actions": safe.stale_actions}, actor="safe_revision")
             self._materialize_stale_shadow_worktrees(run_id, task, workspace, store, fig, safe.stale_actions)
@@ -467,7 +524,14 @@ class BagelRuntime:
         if decision.target_beliefs:
             for belief in fig.active_beliefs():
                 if belief.belief_id in decision.target_beliefs:
-                    revised = belief.model_copy(update={"lifecycle_state": "attributed" if decision.decision == "revise_belief" else "challenged"})
+                    lifecycle = "revised" if decision.decision == "revise_belief" else "challenged"
+                    invalidated = belief.invalidated_by
+                    if lifecycle == "challenged" and feedback:
+                        invalidated = list(set(belief.invalidated_by + [feedback.feedback_id]))
+                    revised = belief.model_copy(update={
+                        "lifecycle_state": lifecycle,
+                        "invalidated_by": invalidated
+                    })
                     fig.update_belief(revised)
                     self._event(store, run_id, task.task_id, fig, EventType.BeliefRevised, {"belief": revised.model_dump(mode="json")}, actor="runtime")
 
@@ -521,6 +585,41 @@ class BagelRuntime:
         metrics["final_success_rate"] = 1.0 if success else 0.0
         metrics["patch_correctness"] = success
         metrics["cost_to_success"] = metrics["tool_call_count"] if success else None
+
+        # Compute wasted retry ratio
+        iterations = metrics.get("iterations", 0)
+        metrics["wasted_retry_ratio"] = max(0, iterations - (1 if success else 0)) / max(1, iterations)
+
+        # A successful final verification means the submitted patch is not
+        # counted as regression-broken. Historical probe failures are useful
+        # diagnostics, but they should not inflate the final benchmark metric.
+        if success:
+            metrics["regression_breakage_rate"] = 0.0
+        else:
+            feedbacks = []
+            from bagel.schemas.feedback import FeedbackNode as _FB
+            from pydantic import TypeAdapter
+            _fb_adapter = TypeAdapter(_FB)
+            for _, data in fig.graph.nodes(data=True):
+                if data.get("node_type") == "feedback":
+                    try:
+                        feedbacks.append(_fb_adapter.validate_python(data["payload"]))
+                    except Exception:
+                        pass
+            feedbacks = sorted(feedbacks, key=lambda f: f.feedback_id)
+
+            had_pass = False
+            regressions = 0
+            total_after_pass = 0
+            for fb in feedbacks:
+                if fb.result == "passed":
+                    had_pass = True
+                elif fb.result == "failed" and had_pass:
+                    regressions += 1
+                if had_pass:
+                    total_after_pass += 1
+            metrics["regression_breakage_rate"] = regressions / max(1, total_after_pass) if had_pass else 0.0
+
         patch_path = workspace.run_dir / "final.patch"
         final_patch = self.workspace_manager.export_patch(workspace.root, patch_path, base_ref=workspace.initial_commit)
         metrics_path = workspace.run_dir / "metrics.json"
@@ -674,8 +773,10 @@ class BagelRuntime:
             payload = {"value": payload}
         store.append_event(run_id, task_id, fig.version, event_type, payload, actor=actor)
 
-    def _record_model_calls(self, store: SQLiteEventStore, run_id: str, task_id: str, fig: FIGStore, actor: str) -> None:
-        popper = getattr(self.executor, "pop_model_responses", None)
+    def _record_model_calls(self, store: SQLiteEventStore, run_id: str, task_id: str, fig: FIGStore, actor: str, executor: Any = None) -> None:
+        if executor is None:
+            executor = self.executor
+        popper = getattr(executor, "pop_model_responses", None)
         if popper is None:
             return
         for response in popper():

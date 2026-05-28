@@ -18,25 +18,25 @@
       "events_path": "runs/run_1c5787145f3a/events.sqlite"
     },
     "glm_5_1": {
-      "run_id": "run_2466451d33aa",
+      "run_id": "run_923e0cdcda6e",
       "model": "glm-5.1",
       "success": true,
       "patch_correctness": true,
       "recovery_after_first_failure": true,
-      "token_cost": 2355,
-      "model_cost_usd": 0.003963,
-      "iterations": 1,
-      "tool_call_count": 3,
-      "model_call_events": 1,
+      "token_cost": 9232,
+      "model_cost_usd": 0.020004,
+      "iterations": 3,
+      "tool_call_count": 5,
+      "model_call_events": 4,
       "valid_probe_rate": 1.0,
-      "report_path": "runs/run_2466451d33aa/final_report.md",
-      "events_path": "runs/run_2466451d33aa/events.sqlite"
+      "report_path": "runs/run_923e0cdcda6e/final_report.md",
+      "events_path": "runs/run_923e0cdcda6e/events.sqlite"
     }
   },
   "notes": [
     "Both providers passed real API connectivity checks before benchmark execution.",
-    "Both benchmark runs contain ModelCallRecorded events and non-zero token/cost accounting.",
-    "MiniMax required more BAGEL iterations on this toy case; GLM reached recovery in one iteration.",
+    "Both benchmark runs contain ModelCallRecorded events for schema-valid BeliefCommit/ActionProposal outputs and non-zero token/cost accounting.",
+    "MiniMax required more BAGEL iterations on this toy case; GLM reached recovery in three iterations after schema constraints were tightened.",
     "This is a one-task smoke benchmark, not a statistically meaningful benchmark suite."
   ]
 }

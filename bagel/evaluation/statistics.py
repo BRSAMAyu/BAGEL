@@ -105,7 +105,7 @@ def mcnemar_test(pairs: list[tuple[bool, bool]]) -> tuple[float, float]:
         return 0.0, 1.0
 
     # Edwards continuity correction
-    chi2 = (abs(b - c) - 1.0) ** 2 / discordant_sum if abs(b - c) > 0 else 0.0
+    chi2 = (abs(b - c) - 1.0) ** 2 / discordant_sum if abs(b - c) > 0 else 1.0 / discordant_sum
 
     # If sample size of discordant pairs is small, use exact binomial test
     if discordant_sum < 25:
@@ -130,16 +130,22 @@ def paired_win_loss_tie(
 ) -> dict[str, int]:
     """Calculate paired win/loss/tie outcomes between BAGEL and baseline.
 
-    Assumes items can be matched by task_id.
+    Assumes items can be matched by task_id and run_idx.
     """
     bagel_map = {}
     for r in bagel_results:
         tid = getattr(r, "task_id", None) or r.get("task_id")
+        run_idx = 0
+        if isinstance(r, dict):
+            run_idx = r.get("metrics", {}).get("run_idx", 0) if isinstance(r.get("metrics"), dict) else r.get("run_idx", 0)
+        else:
+            metrics = getattr(r, "metrics", None)
+            run_idx = metrics.get("run_idx", 0) if isinstance(metrics, dict) else getattr(r, "run_idx", 0)
         success = getattr(r, "success", None)
         if success is None and isinstance(r, dict):
             success = r.get("success")
         if tid is not None:
-            bagel_map[tid] = success
+            bagel_map[(tid, run_idx)] = success
 
     wins = 0
     losses = 0
@@ -147,13 +153,20 @@ def paired_win_loss_tie(
 
     for r in baseline_results:
         tid = getattr(r, "task_id", None) or r.get("task_id")
-        if tid is None or tid not in bagel_map:
+        run_idx = 0
+        if isinstance(r, dict):
+            run_idx = r.get("metrics", {}).get("run_idx", 0) if isinstance(r.get("metrics"), dict) else r.get("run_idx", 0)
+        else:
+            metrics = getattr(r, "metrics", None)
+            run_idx = metrics.get("run_idx", 0) if isinstance(metrics, dict) else getattr(r, "run_idx", 0)
+
+        if tid is None or (tid, run_idx) not in bagel_map:
             continue
         base_success = getattr(r, "success", None)
         if base_success is None and isinstance(r, dict):
             base_success = r.get("success")
 
-        bagel_success = bagel_map[tid]
+        bagel_success = bagel_map[(tid, run_idx)]
 
         if bagel_success and not base_success:
             wins += 1
