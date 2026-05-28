@@ -128,8 +128,13 @@ def _normalise_paths(paths: list[str]) -> set[str]:
     """Normalise file paths for consistent comparison."""
     result: set[str] = set()
     for p in paths:
-        # Strip leading ./ or /
-        cleaned = p.lstrip("./").lstrip("/")
+        # Absolute paths are never valid targets — keep them as-is so they
+        # can be detected as "outside target scope" by the caller.
+        if p.startswith("/"):
+            result.add(p)
+            continue
+        # Strip leading ./
+        cleaned = p.removeprefix("./")
         result.add(cleaned)
         # Also add with trailing content stripped for glob patterns
         if "*" in cleaned:

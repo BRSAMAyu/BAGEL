@@ -64,7 +64,12 @@ class WorkspaceManager:
             if base_commit:
                 self._run_git(root, ["checkout", base_commit], check=False)
         else:
-            ignore = shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "runs")
+            ignore = shutil.ignore_patterns(
+                ".git", "__pycache__", ".pytest_cache", ".venv", "runs",
+                ".env", ".env.*", "*.pem", "*.key", "credentials.json",
+                "secrets.yaml", "secrets.json", ".ssh", ".aws", ".npmrc",
+                "node_modules",
+            )
             shutil.copytree(repo_path, root, ignore=ignore)
         self._ensure_git(root)
         initial_commit = self.commit_snapshot(root, "bagel initial workspace")
@@ -382,7 +387,8 @@ class WorkspaceManager:
             shutil.rmtree(shadow_root)
         result = self._run_git(workspace, ["worktree", "add", str(shadow_root), commit_hash], check=False)
         if result.returncode != 0:
-            shutil.copytree(workspace, shadow_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache"))
+            shutil.copytree(workspace, shadow_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "node_modules", ".env", ".env.*"))
+            self._run_git(shadow_root, ["init"], check=False)
         return shadow_root
 
     def create_shadow_branch(self, workspace: Path, task_id: str) -> Path:
@@ -408,6 +414,8 @@ class WorkspaceManager:
             ignore = shutil.ignore_patterns(
                 ".git", "__pycache__", ".pytest_cache", ".venv", "venv",
                 "runs", "node_modules", ".sandbox_containment",
+                ".env", ".env.*", "*.pem", "*.key", "credentials.json",
+                "secrets.yaml", "secrets.json", ".ssh", ".aws", ".npmrc",
             )
             shutil.copytree(workspace, shadow_path, ignore=ignore)
             self._run_git(shadow_path, ["init"], check=False)

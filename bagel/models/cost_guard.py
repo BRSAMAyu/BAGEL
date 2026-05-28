@@ -6,6 +6,7 @@ rolling average over the most recent calls.
 from __future__ import annotations
 
 import logging
+import threading
 from collections import deque
 from enum import Enum
 from typing import Any
@@ -53,6 +54,7 @@ class CostGuard:
         self._phase_spend: float = 0.0
         self._run_spend: float = 0.0
         self._history: deque[float] = deque(maxlen=spike_window)
+        self._lock = threading.Lock()
 
     def check(self, estimated_cost: float) -> CostAction:
         """Check whether a call with *estimated_cost* should proceed.
@@ -60,27 +62,29 @@ class CostGuard:
         Returns ALLOW, WARN, or BLOCK.  WARN means the call is permitted but
         the caller should log a warning.
         """
-        # Hard blocks first
-        if estimated_cost > self.per_call_max_usd:
-            return CostAction.BLOCK
-        if self._phase_spend + estimated_cost > self.per_phase_max_usd:
-            return CostAction.BLOCK
-        if self._run_spend + estimated_cost > self.per_run_max_usd:
-            return CostAction.BLOCK
+        with self._lock:
+            # Hard blocks first
+            if estimated_cost > self.per_call_max_usd:
+                return CostAction.BLOCK
+            if self._phase_spend + estimated_cost > self.per_phase_max_usd:
+                return CostAction.BLOCK
+            if self._run_spend + estimated_cost > self.per_run_max_usd:
+                return CostAction.BLOCK
 
-        # Spike detection
-        if self._history:
-            avg = sum(self._history) / len(self._history)
-            if avg > 0 and estimated_cost > self.spike_ratio * avg:
-                return CostAction.WARN
+            # Spike detection
+            if self._history:
+                avg = sum(self._history) / len(self._history)
+                if avg > 0 and estimated_cost > self.spike_ratio * avg:
+                    return CostAction.WARN
 
-        return CostAction.ALLOW
+            return CostAction.ALLOW
 
     def record(self, cost: float) -> None:
         """Record the actual cost of a completed call."""
-        self._history.append(cost)
-        self._phase_spend += cost
-        self._run_spend += cost
+        with self._lock:
+            self._history.append(cost)
+            self._phase_spend += cost
+            self._run_spend += cost
 
     def reset_phase(self) -> None:
         """Reset the phase-level accumulator (called between iterations)."""

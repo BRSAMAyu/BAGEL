@@ -31,7 +31,10 @@ from bagel.cli.display.widgets import (
 
 def _discover_target_files(root: Path, limit: int = 8, prompt: str = "") -> list[str]:
     """Return likely source files for an interactive repair, using prompt for relevance."""
-    ignored_parts = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "runs", "tests"}
+    ignored_parts = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "runs"}
+    # Only exclude tests when prompt doesn't mention them
+    if not prompt or "test" not in prompt.lower():
+        ignored_parts.add("tests")
     candidates: list[Path] = []
     for pattern in ("*.py", "src/**/*.py", "bagel/**/*.py"):
         for path in root.glob(pattern):
@@ -249,9 +252,23 @@ class REPLChatApp:
         if not workspace:
             return "Error: No active workspace available."
 
-        # Pop the last stash (from undo)
+        # Find the BAGEL undo stash by message tag
+        res_list = subprocess.run(
+            ["git", "stash", "list"],
+            cwd=workspace.root, capture_output=True, text=True,
+        )
+        target_stash = None
+        for line in res_list.stdout.strip().splitlines():
+            if "bagel-undo-checkpoint" in line:
+                target_stash = line.split(":")[0]
+                break
+
+        if not target_stash:
+            return "No BAGEL undo stash found to redo."
+
+        # Pop the specific BAGEL stash
         res = subprocess.run(
-            ["git", "stash", "pop"],
+            ["git", "stash", "pop", target_stash],
             cwd=workspace.root, capture_output=True, text=True,
         )
         if res.returncode != 0:

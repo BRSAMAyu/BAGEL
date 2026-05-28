@@ -325,12 +325,12 @@ class BagelRuntime:
             context_manager.record_error({"message": prev_feedback.observed_summary})
 
         executor_config = self.config.models.get("executor")
-        exec_ctx = ExecutionContext(
+        exec_ctx = ExecutionContext.for_runtime(
+            workspace=workspace.root,
             run_id=run_id,
-            workspace_root=workspace.root,
-            phase="repair",
-            target_files=[str(p) for p in task.target_files] if hasattr(task, 'target_files') and task.target_files else [],
         )
+        exec_ctx.phase = "repair"
+        exec_ctx.target_files = [str(p) for p in task.target_files] if hasattr(task, 'target_files') and task.target_files else []
         augmented_executor = ToolAugmentedExecutor(
             self.model_gateway,
             executor_config,

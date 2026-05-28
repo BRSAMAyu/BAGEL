@@ -449,11 +449,17 @@ class ModelGateway:
                 if isinstance(cause, urllib.error.HTTPError):
                     code = cause.code
                     if code == 429 and attempt < self._HTTP_MAX_RETRIES:
-                        # Exponential backoff with jitter
+                        # Respect Retry-After header if present
                         wait = min(
                             self._HTTP_429_BASE_WAIT * (2 ** attempt),
                             self._HTTP_429_MAX_WAIT,
                         )
+                        retry_after = (cause.headers or {}).get("Retry-After")
+                        if retry_after:
+                            try:
+                                wait = max(wait, float(retry_after))
+                            except (ValueError, TypeError):
+                                pass
                         jitter = random.uniform(0, wait * 0.25)
                         time.sleep(wait + jitter)
                         retries += 1
@@ -472,8 +478,8 @@ class ModelGateway:
                         retries += 1
                         continue
                 raise
-        # Should not reach here, but just in case
-        raise RuntimeError("HTTP retry exhausted without success")
+        # All retries exhausted — re-raise the last exception
+        raise  # unreachable: loop always raises or returns
 
     # ------------------------------------------------------------------
     # Role isolation

@@ -25,6 +25,7 @@ class TokenCounter:
     def __init__(self, default_chars_per_token: float | None = None) -> None:
         self._chars_per_token = default_chars_per_token or self.FALLBACK_CHARS_PER_TOKEN
         self._tiktoken_available: bool | None = None
+        self._tiktoken_unsupported_prefixes: set[str] = set()
 
     def count(self, text: str, model_id: str | None = None) -> int:
         """Estimate token count for *text*.
@@ -91,14 +92,14 @@ class TokenCounter:
 
     def _try_tiktoken(self, text: str, model_id: str) -> int | None:
         """Try tiktoken if available. Returns None if unavailable or not applicable."""
-        if self._tiktoken_available is False:
-            return None
-
         # Only use tiktoken for OpenAI-family models
         openai_family = {"gpt", "o1", "o3", "o4", "chatgpt", "dall"}
         model_prefix = model_id.split("-")[0].lower() if model_id else ""
         if not any(model_prefix.startswith(f) for f in openai_family):
-            self._tiktoken_available = False
+            return None
+
+        # Check if tiktoken library itself is unavailable
+        if self._tiktoken_available is False:
             return None
 
         try:
@@ -106,8 +107,12 @@ class TokenCounter:
             enc = tiktoken.encoding_for_model(model_id)
             self._tiktoken_available = True
             return len(enc.encode(text))
-        except (ImportError, KeyError):
+        except ImportError:
+            # tiktoken not installed — mark globally unavailable
             self._tiktoken_available = False
+            return None
+        except KeyError:
+            # Model not in tiktoken's registry — don't mark global, just skip this model
             return None
 
 

@@ -193,18 +193,15 @@ class PromptCompiler:
             # Stable alone exceeds budget — nothing to trim, return as-is
             return stable, semi_stable, volatile
 
-        # Greedily trim volatile layers from the end
-        remaining_budget = self._token_budget - stable_tokens
-        trimmed_volatile = self._trim_layers(volatile, remaining_budget)
-
-        # Recompute including semi-stable
+        # Fit semi-stable within remaining budget
         semi_tokens = self._counter.count("\n".join(semi_stable))
-        if stable_tokens + semi_tokens <= remaining_budget:
-            # Both semi-stable and volatile fit; re-check volatile
-            vol_budget = self._token_budget - stable_tokens - semi_tokens
-            trimmed_volatile = self._trim_layers(volatile, vol_budget)
+        remaining_after_semi = self._token_budget - stable_tokens - semi_tokens
+
+        if remaining_after_semi >= 0:
+            # Semi-stable fits; trim volatile to what's left
+            trimmed_volatile = self._trim_layers(volatile, remaining_after_semi)
         else:
-            # Semi-stable itself exceeds remaining; trim semi-stable too
+            # Semi-stable alone exceeds remaining budget; trim it
             semi_budget = self._token_budget - stable_tokens
             semi_stable = self._trim_layers(semi_stable, semi_budget)
             trimmed_volatile = []

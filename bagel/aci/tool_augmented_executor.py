@@ -191,12 +191,12 @@ class ToolAugmentedExecutor:
                     )
                 elif self.execution_context is not None:
                     perm_decision = self.execution_context.check_permission(decision.tool, decision.args)
-                    if perm_decision == "deny":
+                    if perm_decision != "allow":
                         from bagel.aci.tool_base import ToolResult
                         tool_res = ToolResult(
                             success=False,
                             output="",
-                            error=f"Permission denied: tool '{decision.tool}' blocked by policy."
+                            error=f"Permission denied: tool '{decision.tool}' blocked by policy (decision: {perm_decision})."
                         )
                     else:
                         tool_res = target_tool.run(workspace, decision.args)

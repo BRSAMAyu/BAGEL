@@ -218,7 +218,7 @@ class ToolPolicyEngine:
             allowed=action == "allow",
             action=action,
             reason=f"CLI PermissionManager decision: {action}",
-            audit_required=action == "deny",
+            audit_required=action in ("deny", "ask"),
         )
 
     def _check_autopilot(self, tool_name: str, args: dict[str, Any]) -> PolicyDecision:

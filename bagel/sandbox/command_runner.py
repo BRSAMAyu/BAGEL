@@ -611,18 +611,32 @@ class LocalSandbox:
     def _check_python_inline(parts: list[str]) -> None:
         """Block dangerous inline Python execution.
 
-        Deny: python -c, python3 -c
+        Deny: python -c, python3 -c, and nested via bash -c / sh -c
         Allow: python -m pytest, python -m unittest, python script.py
         """
         for i, part in enumerate(parts):
             base = Path(part).name
-            if base in ("python", "python3") and i + 1 < len(parts):
+            # Match python, python3, python3.11, python3.12, etc.
+            is_python = base == "python" or base.startswith("python3")
+            if is_python and i + 1 < len(parts):
                 next_arg = parts[i + 1]
                 if next_arg == "-c":
                     raise ValueError(
                         "inline python execution (python -c) is denied by sandbox policy; "
                         "use 'python -m <module>' or execute a workspace-local script file"
                     )
+            # Check nested: bash -c "python -c ..." or sh -c "python -c ..."
+            if base in ("bash", "sh") and i + 1 < len(parts):
+                next_arg = parts[i + 1]
+                if next_arg == "-c" and i + 2 < len(parts):
+                    inner = parts[i + 2]
+                    # Scan inner string for python -c patterns
+                    import re
+                    if re.search(r'\bpython[0-9.]*\s+-c\b', inner):
+                        raise ValueError(
+                            "inline python execution (python -c) is denied by sandbox policy; "
+                            "use 'python -m <module>' or execute a workspace-local script file"
+                        )
 
     @staticmethod
     def _summarize(result: CommandResult) -> str:
