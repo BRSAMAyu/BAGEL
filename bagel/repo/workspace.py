@@ -399,10 +399,15 @@ class WorkspaceManager:
             check=False,
         )
         if result.returncode != 0:
-            # Fallback: full copy including .git for a working git repo
+            # Fallback: copy excluding .git to prevent host state leak
             if shadow_path.exists():
                 shutil.rmtree(shadow_path)
-            shutil.copytree(workspace, shadow_path)
+            ignore = shutil.ignore_patterns(
+                ".git", "__pycache__", ".pytest_cache", ".venv", "venv",
+                "runs", "node_modules", ".sandbox_containment",
+            )
+            shutil.copytree(workspace, shadow_path, ignore=ignore)
+            self._run_git(shadow_path, ["init"], check=False)
             self._run_git(shadow_path, ["checkout", "-b", branch], check=False)
         return shadow_path
 

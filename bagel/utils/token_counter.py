@@ -36,8 +36,10 @@ class TokenCounter:
             return 0
 
         # Attempt tiktoken for known OpenAI-family models
-        if model_id and self._try_tiktoken(text, model_id) is not None:
-            return self._try_tiktoken(text, model_id)  # type: ignore[return-value]
+        if model_id:
+            tiktoken_count = self._try_tiktoken(text, model_id)
+            if tiktoken_count is not None:
+                return tiktoken_count
 
         return self._char_ratio_count(text)
 

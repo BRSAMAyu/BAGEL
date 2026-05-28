@@ -184,10 +184,16 @@ class LocalSandbox:
 
         env_hash = self.compute_env_hash(cwd)
 
-        preexec = self._set_resource_limits(
-            resource_limits.cpu_seconds,
-            resource_limits.memory_mb,
-        ) if resource_limits and hasattr(os, "fork") and platform.system() != "Darwin" else None
+        # Resource limits: POSIX setrlimit on Linux, wall-clock alarm fallback on macOS
+        preexec = None
+        if resource_limits:
+            if hasattr(os, "fork") and platform.system() != "Darwin":
+                preexec = self._set_resource_limits(
+                    resource_limits.cpu_seconds,
+                    resource_limits.memory_mb,
+                )
+            elif platform.system() == "Darwin" and resource_limits.cpu_seconds > 0:
+                preexec = self._set_darwin_alarm(resource_limits.cpu_seconds)
 
         # Define combined preexec function to support setsid and limits
         def preexec_fn_combined():
@@ -510,6 +516,20 @@ class LocalSandbox:
             )
 
         return limiter
+
+    @staticmethod
+    def _set_darwin_alarm(cpu_seconds: int):
+        """Return a *preexec_fn* that sets a wall-clock alarm on macOS.
+
+        macOS doesn't support RLIMIT_AS. signal.alarm provides a
+        wall-clock timeout that sends SIGALRM after cpu_seconds.
+        """
+        import signal
+
+        def alarm_limiter() -> None:
+            signal.alarm(cpu_seconds)
+
+        return alarm_limiter
 
     # Legacy static method kept for backward compatibility.
     def _limit_resources(self) -> None:
