@@ -29,8 +29,8 @@ from bagel.cli.display.widgets import (
 )
 
 
-def _discover_target_files(root: Path, limit: int = 8) -> list[str]:
-    """Return likely source files for an interactive repair without indexing noise."""
+def _discover_target_files(root: Path, limit: int = 8, prompt: str = "") -> list[str]:
+    """Return likely source files for an interactive repair, using prompt for relevance."""
     ignored_parts = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "runs", "tests"}
     candidates: list[Path] = []
     for pattern in ("*.py", "src/**/*.py", "bagel/**/*.py"):
@@ -41,6 +41,26 @@ def _discover_target_files(root: Path, limit: int = 8) -> list[str]:
             if any(part in ignored_parts for part in rel.parts):
                 continue
             candidates.append(rel)
+
+    # If prompt has keywords, prioritize files whose paths or content match
+    if prompt:
+        prompt_lower = prompt.lower()
+        prompt_words = {w for w in prompt_lower.split() if len(w) > 3}
+        scored: list[tuple[int, Path]] = []
+        for path in candidates:
+            path_str = str(path).lower()
+            score = sum(2 for w in prompt_words if w in path_str)
+            # Light content scan: check first 500 chars for keyword match
+            if score == 0:
+                try:
+                    content = (root / path).read_text(encoding="utf-8", errors="replace")[:500].lower()
+                    score = sum(1 for w in prompt_words if w in content)
+                except OSError:
+                    pass
+            scored.append((-score, path))  # negative for descending sort
+        scored.sort()
+        candidates = [p for _, p in scored]
+
     unique = sorted({str(path) for path in candidates})
     return unique[:limit]
 
@@ -144,7 +164,7 @@ class REPLChatApp:
         # 1. Detect project metadata
         meta = self.runtime.workspace_manager.detect_metadata(Path.cwd())
         test_cmd = meta.test_commands[0] if meta.test_commands else "python -m pytest -q"
-        target_files = _discover_target_files(Path.cwd())
+        target_files = _discover_target_files(Path.cwd(), prompt=prompt_text)
 
         # 2. Build real CodingTask
         task = CodingTask(
@@ -197,28 +217,48 @@ class REPLChatApp:
         workspace = getattr(self.runtime, "latest_workspace", None)
         if not workspace:
             return "Error: No active workspace available to revert changes."
-        
+
         # Get active patch before undoing
         res_diff = subprocess.run(["git", "diff"], cwd=workspace.root, stdout=subprocess.PIPE, text=True)
         if not res_diff.stdout.strip():
             return "No modification changes found in workspace to undo."
 
+        # Save current diff for potential redo
         self._last_undone_patch = res_diff.stdout
-        subprocess.run(["git", "checkout", "."], cwd=workspace.root)
-        return "[bold green]✓ Reverted last applied patch. Workspace restored to pristine checkout.[/bold green]"
+
+        # Check if user has made external modifications since last checkpoint
+        res_status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=workspace.root, stdout=subprocess.PIPE, text=True,
+        )
+        modified_files = res_status.stdout.strip().split("\n") if res_status.stdout.strip() else []
+
+        # Stash changes (safe, non-destructive) instead of git checkout .
+        res_stash = subprocess.run(
+            ["git", "stash", "push", "-m", "bagel-undo-checkpoint"],
+            cwd=workspace.root, capture_output=True, text=True,
+        )
+        if res_stash.returncode != 0:
+            return f"Error stashing changes: {res_stash.stderr}"
+
+        file_count = len([f for f in modified_files if f.strip()])
+        return f"[bold green]✓ Reverted {file_count} file(s) via stash. Use /redo to restore.[/bold green]"
 
     def _redo_last_action(self) -> str:
         workspace = getattr(self.runtime, "latest_workspace", None)
-        if not workspace or not self._last_undone_patch:
-            return "Error: No undone patch available to restore."
+        if not workspace:
+            return "Error: No active workspace available."
 
-        # Write patch to temp file and apply
-        temp_patch = workspace.root / "redo_action.patch"
-        temp_patch.write_text(self._last_undone_patch, encoding="utf-8")
-        subprocess.run(["git", "apply", str(temp_patch)], cwd=workspace.root)
-        temp_patch.unlink()
+        # Pop the last stash (from undo)
+        res = subprocess.run(
+            ["git", "stash", "pop"],
+            cwd=workspace.root, capture_output=True, text=True,
+        )
+        if res.returncode != 0:
+            return f"Error restoring stash: {res.stderr}"
+
         self._last_undone_patch = None
-        return "[bold green]✓ Redone last undone patch action successfully.[/bold green]"
+        return "[bold green]✓ Restored previously undone changes from stash.[/bold green]"
 
     def _display_workspace_diff(self) -> str:
         workspace = getattr(self.runtime, "latest_workspace", None)

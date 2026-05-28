@@ -84,9 +84,20 @@ class HeartbeatEmitter:
     def _emit_file_log(self, event: HeartbeatEvent) -> None:
         self._bagel_dir.mkdir(parents=True, exist_ok=True)
         log_path = self._bagel_dir / "heartbeat.jsonl"
-        line = json.dumps(event.to_dict(), ensure_ascii=False) + "\n"
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write(line)
+        line = json.dumps(event.to_dict(), ensure_ascii=False)
+        # Append-only JSONL: write complete line atomically.
+        # Each line is a self-contained JSON object terminated by newline.
+        # Use os.open with O_APPEND for atomic append on POSIX.
+        try:
+            fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+            try:
+                os.write(fd, (line + "\n").encode("utf-8"))
+            finally:
+                os.close(fd)
+        except OSError:
+            # Fallback for any OS-level issues
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
 
     def _emit_system_notification(self, event: HeartbeatEvent) -> None:
         if os.name != "posix":

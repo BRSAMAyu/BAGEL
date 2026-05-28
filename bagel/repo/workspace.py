@@ -56,10 +56,13 @@ class WorkspaceManager:
             directory.mkdir(parents=True, exist_ok=True)
         if root.exists():
             shutil.rmtree(root)
-        if base_commit and (repo_path / ".git").exists():
-            # Real git repo with specific commit — clone preserving history
-            shutil.copytree(repo_path, root)
-            self._run_git(root, ["checkout", base_commit], check=False)
+        if (repo_path / ".git").exists():
+            # Real git repo — use git clone --shared to avoid copying .git objects
+            self._run_git(Path("."), [
+                "clone", "--shared", str(repo_path.resolve()), str(root.resolve()),
+            ], check=False)
+            if base_commit:
+                self._run_git(root, ["checkout", base_commit], check=False)
         else:
             ignore = shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "runs")
             shutil.copytree(repo_path, root, ignore=ignore)
