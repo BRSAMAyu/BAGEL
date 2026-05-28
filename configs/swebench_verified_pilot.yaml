@@ -1,0 +1,26 @@
+suite_id: swebench_verified_pilot
+description: >
+  SWE-bench Verified pilot: 8 tasks from popular Python projects.
+  Stratified by repository (Django, Flask, Requests, SymPy, scikit-learn, Matplotlib).
+  Used for Phase 4 pilot experiments.
+
+sources:
+  - name: swebench_verified_pilot
+    format: swebench_lite_jsonl
+    path: ../examples/swebench_lite/swebench_verified_pilot.jsonl
+    defaults:
+      repo_path: examples/swebench_repos
+      test_command: python -m pytest -x -q
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+  - name: bagel_no_probe
+    kind: bagel_no_probe
+    budget_iterations: 3
+
+output: runs/phase4_swebench_pilot_report.json
