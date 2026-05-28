@@ -323,7 +323,14 @@ class ModelGateway:
     """Schema-first gateway with provider-backed structured output."""
 
     def __init__(self, providers: dict[str, ModelProvider] | None = None) -> None:
-        self.providers = providers or {"minimax": MiniMaxProvider(), "glm": GLMProvider()}
+        self.providers = providers or {
+            "minimax": MiniMaxProvider(),
+            "glm": GLMProvider(),
+            "claude": self._lazy_import("bagel.models.providers.claude_provider", "ClaudeProvider"),
+            "openai": self._lazy_import("bagel.models.providers.openai_provider", "OpenAIProvider"),
+            "ollama": self._lazy_import("bagel.models.providers.ollama_provider", "OllamaProvider"),
+        }
+        self.providers = {k: v for k, v in self.providers.items() if v is not None}
         self.ledger = RunCostLedger()
         self.prompt_registry = PromptRegistry()
         # Pre-register role default prompts
@@ -331,6 +338,15 @@ class ModelGateway:
             self.prompt_registry.register(name, template)
         # Register counterfactual priming template
         self.prompt_registry.register("counterfactual_priming", COUNTERFACTUAL_PRIMING_TEMPLATE)
+
+    @staticmethod
+    def _lazy_import(module_path: str, class_name: str) -> Any:
+        try:
+            import importlib
+            module = importlib.import_module(module_path)
+            return getattr(module, class_name)()
+        except Exception:
+            return None
 
     # ------------------------------------------------------------------
     # Role isolation

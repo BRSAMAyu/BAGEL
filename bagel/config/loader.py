@@ -50,7 +50,7 @@ class StaticAnalysisConfig(StrictBaseModel):
 
 
 class ModelRoleConfig(StrictBaseModel):
-    provider: Literal["none", "minimax", "glm", "mock"] = "none"
+    provider: Literal["none", "minimax", "glm", "mock", "claude", "openai", "ollama"] = "none"
     model: str = "MiniMax-M2.7"
     enabled: bool = False
     api_key_env: str = "OPENAI_API_KEY"
