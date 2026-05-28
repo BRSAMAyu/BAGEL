@@ -1,18 +1,25 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import random
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar
 
 from pydantic import Field, TypeAdapter
 
 from bagel.config.loader import ModelRoleConfig
 from bagel.core.hashing import sha256_json, sha256_text
+from bagel.models.cost_guard import CostAction, CostExceededError, CostGuard
 from bagel.schemas.base import StrictBaseModel, canonical_json
 from bagel.utils.token_counter import count_tokens
+
+logger = logging.getLogger(__name__)
 
 
 ModelRole = Literal["executor", "primary_auditor", "adversarial_auditor", "summarizer", "report_writer"]
@@ -38,6 +45,63 @@ def calculate_cost(model_id: str, token_in: int, token_out: int) -> float:
     """Calculate USD cost for a model call."""
     pricing = PRICING_TABLE.get(model_id, {"input": 1.0, "output": 5.0})
     return (token_in / 1_000_000 * pricing["input"]) + (token_out / 1_000_000 * pricing["output"])
+
+
+# ---------------------------------------------------------------------------
+# YAML-based pricing loader (overrides PRICING_TABLE when available)
+# ---------------------------------------------------------------------------
+_PRICING_YAML_PATH = Path(__file__).resolve().parent.parent.parent / "configs" / "pricing.yaml"
+_PRICING_STALE_DAYS = 90
+
+
+def _load_pricing_from_yaml(path: Path) -> dict[str, dict[str, float]] | None:
+    """Load pricing data from a YAML file.
+
+    Returns a dict mapping model_id -> {"input": ..., "output": ...} or None
+    on failure.
+    """
+    try:
+        import yaml
+    except ImportError:
+        return None
+    if not path.exists():
+        return None
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or "models" not in data:
+        return None
+
+    table: dict[str, dict[str, float]] = {}
+    now = datetime.now(timezone.utc)
+    for model_id, entry in data["models"].items():
+        inp = entry.get("input_per_million")
+        out = entry.get("output_per_million")
+        if inp is not None and out is not None:
+            table[model_id] = {"input": float(inp), "output": float(out)}
+        last_str = entry.get("last_updated")
+        if last_str:
+            try:
+                last_dt = datetime.fromisoformat(last_str).replace(tzinfo=timezone.utc)
+                age_days = (now - last_dt).days
+                if age_days > _PRICING_STALE_DAYS:
+                    logger.warning(
+                        "Pricing data for %s is %d days old (>%d). "
+                        "Consider updating configs/pricing.yaml.",
+                        model_id, age_days, _PRICING_STALE_DAYS,
+                    )
+            except (ValueError, TypeError):
+                pass
+    return table if table else None
+
+
+def load_pricing_table() -> dict[str, dict[str, float]]:
+    """Load pricing from YAML if available, else return hard-coded table."""
+    yaml_table = _load_pricing_from_yaml(_PRICING_YAML_PATH)
+    if yaml_table:
+        return yaml_table
+    return dict(PRICING_TABLE)
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +259,7 @@ class ModelResponse(StrictBaseModel):
     latency_ms: int = 0
     provider: str | None = None
     error: str | None = None
+    http_retries: int = 0
 
 
 class ChatMessage(StrictBaseModel):
@@ -331,7 +396,13 @@ class MockProvider:
 class ModelGateway:
     """Schema-first gateway with provider-backed structured output."""
 
-    def __init__(self, providers: dict[str, ModelProvider] | None = None) -> None:
+    # HTTP retry constants
+    _HTTP_MAX_RETRIES = 3
+    _HTTP_429_BASE_WAIT = 2.0
+    _HTTP_429_MAX_WAIT = 30.0
+    _HTTP_5XX_BASE_WAIT = 1.0
+
+    def __init__(self, providers: dict[str, ModelProvider] | None = None, cost_guard: CostGuard | None = None) -> None:
         self.providers = providers or {
             "minimax": MiniMaxProvider(),
             "glm": GLMProvider(),
@@ -342,6 +413,9 @@ class ModelGateway:
         self.providers = {k: v for k, v in self.providers.items() if v is not None}
         self.ledger = RunCostLedger()
         self.prompt_registry = PromptRegistry()
+        self.cost_guard = cost_guard or CostGuard()
+        # Load pricing table (YAML overrides hard-coded)
+        self._pricing_table = load_pricing_table()
         # Pre-register role default prompts
         for name, template in ROLE_DEFAULT_PROMPTS.items():
             self.prompt_registry.register(name, template)
@@ -356,6 +430,50 @@ class ModelGateway:
             return getattr(module, class_name)()
         except Exception:
             return None
+
+    # ------------------------------------------------------------------
+    # HTTP-level retry
+    # ------------------------------------------------------------------
+    def _chat_with_retry(self, provider: ModelProvider, messages: list[ChatMessage], config: ModelRoleConfig) -> tuple[ChatCompletion, int]:
+        """Call provider.chat() with HTTP-level retry for transient errors.
+
+        Returns (ChatCompletion, retry_count).
+        """
+        retries = 0
+        for attempt in range(self._HTTP_MAX_RETRIES + 1):
+            try:
+                completion = provider.chat(messages, config)
+                return completion, retries
+            except RuntimeError as exc:
+                cause = exc.__cause__
+                if isinstance(cause, urllib.error.HTTPError):
+                    code = cause.code
+                    if code == 429 and attempt < self._HTTP_MAX_RETRIES:
+                        # Exponential backoff with jitter
+                        wait = min(
+                            self._HTTP_429_BASE_WAIT * (2 ** attempt),
+                            self._HTTP_429_MAX_WAIT,
+                        )
+                        jitter = random.uniform(0, wait * 0.25)
+                        time.sleep(wait + jitter)
+                        retries += 1
+                        continue
+                    if 500 <= code < 600 and attempt < self._HTTP_MAX_RETRIES:
+                        wait = self._HTTP_5XX_BASE_WAIT * (2 ** attempt)
+                        jitter = random.uniform(0, wait * 0.25)
+                        time.sleep(wait + jitter)
+                        retries += 1
+                        continue
+                if isinstance(cause, urllib.error.URLError):
+                    # Timeout or connection error — retry if attempts remain
+                    if attempt < self._HTTP_MAX_RETRIES:
+                        wait = self._HTTP_5XX_BASE_WAIT * (2 ** attempt)
+                        time.sleep(wait)
+                        retries += 1
+                        continue
+                raise
+        # Should not reach here, but just in case
+        raise RuntimeError("HTTP retry exhausted without success")
 
     # ------------------------------------------------------------------
     # Role isolation
@@ -434,8 +552,32 @@ class ModelGateway:
         t_start = time.monotonic()
         last_error: Exception | None = None
         completion: ChatCompletion | None = None
+        total_http_retries = 0
+
+        # Pre-call cost guard check: estimate based on token counting
+        estimated_in = count_tokens(prompt)
+        estimated_out = role_config.max_completion_tokens
+        pricing = self._pricing_table.get(role_config.model, {"input": 1.0, "output": 5.0})
+        estimated_cost = (
+            estimated_in / 1_000_000 * pricing["input"]
+            + estimated_out / 1_000_000 * pricing["output"]
+        )
+        guard_decision = self.cost_guard.check(estimated_cost)
+        if guard_decision == CostAction.BLOCK:
+            raise CostExceededError(
+                f"CostGuard blocked call: estimated ${estimated_cost:.4f} "
+                f"(phase=${self.cost_guard.phase_spend:.4f}/${self.cost_guard.per_phase_max_usd}, "
+                f"run=${self.cost_guard.run_spend:.4f}/${self.cost_guard.per_run_max_usd})"
+            )
+        if guard_decision == CostAction.WARN:
+            logger.warning(
+                "CostGuard spike warning: estimated $%.4f (rolling avg based)",
+                estimated_cost,
+            )
+
         for retry_idx in range(max(1, role_config.max_retries + 1)):
-            completion = provider.chat(active_messages, role_config)
+            completion, http_retries = self._chat_with_retry(provider, active_messages, role_config)
+            total_http_retries += http_retries
             try:
                 parsed, response = self.validate_structured_output(role, completion.model_id, prompt, completion.content, schema)
                 break
@@ -464,6 +606,10 @@ class ModelGateway:
             cost_usd = (token_in / 1_000_000.0) * role_config.input_cost_per_m_tokens + (token_out / 1_000_000.0) * role_config.output_cost_per_m_tokens
         else:
             cost_usd = calculate_cost(completion.model_id, token_in, token_out)
+
+        # Record actual cost in CostGuard
+        self.cost_guard.record(cost_usd)
+
         response = response.model_copy(
             update={
                 "token_in": token_in,
@@ -471,6 +617,7 @@ class ModelGateway:
                 "cost_usd": cost_usd,
                 "latency_ms": elapsed_ms,
                 "provider": role_config.provider,
+                "http_retries": total_http_retries,
             }
         )
         self.ledger.record(
