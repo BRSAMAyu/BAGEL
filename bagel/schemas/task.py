@@ -41,11 +41,16 @@ class AgentConfig(StrictBaseModel):
         "best_of_n_verifier",
         "bagel_no_fig",
         "bagel_no_probe",
+        "bagel_random_probe",
         "bagel_no_safe_revision",
         "bagel_no_precommit",
+        "bagel_no_shadow_audit",
         "bagel_no_omitted_audit",
+        "bagel_no_omitted_belief",
         "bagel_no_adversarial_probes",
         "bagel_no_heterogeneous_audit",
+        "bagel_linear_evidence",
+        "bagel_no_counterfactual_priming",
         "bagel_full",
     ]
     budget_iterations: int = 3
@@ -67,3 +72,18 @@ class ExperimentReport(StrictBaseModel):
     suite_id: str = Field(default_factory=lambda: new_id("suite"))
     results: list[TaskResult]
     metrics_table: list[dict[str, Any]]
+
+
+class ValidationReport(StrictBaseModel):
+    suite_id: str = Field(default_factory=lambda: new_id("val_suite"))
+    results: list[TaskResult]
+    metrics_table: list[dict[str, Any]]
+    statistics: dict[str, Any] = Field(default_factory=dict)
+
+
+class BridgeReport(StrictBaseModel):
+    suite_id: str = Field(default_factory=lambda: new_id("bridge_suite"))
+    results: list[TaskResult]
+    metrics_table: list[dict[str, Any]]
+    traces: list[dict[str, Any]] = Field(default_factory=list)
+

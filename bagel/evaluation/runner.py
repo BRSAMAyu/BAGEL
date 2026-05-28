@@ -8,7 +8,9 @@ from bagel.config.loader import BagelConfig
 from bagel.evaluation.baselines import BaselineRunner
 from bagel.evaluation.metrics import SameBudgetEnforcer, compute_metrics, summarize_results
 from bagel.evaluation.reports import write_aggregate_report, write_metrics_markdown
-from bagel.schemas.task import AgentConfig, CodingTask, ExperimentReport
+from bagel.schemas.task import AgentConfig, CodingTask, ExperimentReport, ValidationReport, BridgeReport
+from bagel.evaluation.statistics import bootstrap_ci, mcnemar_test, paired_win_loss_tie, cohens_d
+
 
 
 class ExperimentRunner:
@@ -141,3 +143,145 @@ class ExperimentRunner:
             )
 
         return comparison
+
+    def run_validation_suite(
+        self,
+        tasks: list[CodingTask],
+        agents: list[AgentConfig],
+        output_dir: Path,
+        *,
+        repeat_runs: int = 3,
+        seed: int = 42,
+        enforce_split: str = "validation",
+        auto_optimize: bool = False,
+    ) -> ValidationReport:
+        """Frozen validation: repeat_runs x (task x agent) matrix.
+
+        Statistical analysis: bootstrap CI, McNemar test, paired win/loss/tie.
+        """
+        results = []
+        for run_idx in range(repeat_runs):
+            for task in tasks:
+                for agent in agents:
+                    res = self.baselines.run(task, agent)
+                    # Track run index within metrics
+                    if not res.metrics:
+                        res.metrics = {}
+                    res.metrics["run_idx"] = run_idx
+                    results.append(res)
+
+        metrics_table = summarize_results(results)
+
+        # Statistical analysis
+        stats = {}
+        agent_success_rates = {}
+        for agent in agents:
+            kind = agent.kind
+            agent_res = [
+                r for r in results
+                if r.metrics.get("baseline_kind") == kind
+                or (kind == "bagel_full" and r.metrics.get("baseline_kind") is None)
+            ]
+            if agent_res:
+                success_values = [1.0 if r.success else 0.0 for r in agent_res]
+                low, high = bootstrap_ci(success_values, n_bootstrap=1000, seed=seed)
+                mean_success = sum(success_values) / len(success_values)
+                agent_success_rates[kind] = {
+                    "mean": mean_success,
+                    "ci_lower": low,
+                    "ci_upper": high,
+                }
+        stats["agent_success_rates"] = agent_success_rates
+
+        # Pairwise comparison against bagel_full
+        bagel_by_key = {}
+        for r in results:
+            kind = r.metrics.get("baseline_kind") or "bagel_full"
+            if kind == "bagel_full":
+                key = (r.task_id, r.metrics.get("run_idx", 0))
+                bagel_by_key[key] = r.success
+
+        comparisons = {}
+        for agent in agents:
+            kind = agent.kind
+            if kind == "bagel_full":
+                continue
+
+            pairs = []
+            agent_res = [r for r in results if r.metrics.get("baseline_kind") == kind]
+            for r in agent_res:
+                key = (r.task_id, r.metrics.get("run_idx", 0))
+                if key in bagel_by_key:
+                    pairs.append((bagel_by_key[key], r.success))
+
+            if pairs:
+                chi2, p_val = mcnemar_test(pairs)
+                wlt = paired_win_loss_tie(
+                    [r for r in results if (r.metrics.get("baseline_kind") or "bagel_full") == "bagel_full"],
+                    agent_res
+                )
+                comparisons[kind] = {
+                    "mcnemar_chi2": chi2,
+                    "mcnemar_p_value": p_val,
+                    "paired_wlt": wlt,
+                }
+        stats["comparisons_with_bagel_full"] = comparisons
+
+        report = ValidationReport(
+            results=results,
+            metrics_table=metrics_table,
+            statistics=stats,
+        )
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        report_path = output_dir / "validation_report.json"
+        report_path.write_text(
+            json.dumps(report.model_dump(mode="json"), indent=2, default=str),
+            encoding="utf-8",
+        )
+
+        return report
+
+    def run_bridge_tasks(
+        self,
+        tasks: list[CodingTask],
+        agents: list[AgentConfig],
+        output_dir: Path,
+    ) -> BridgeReport:
+        """Bridge tasks: single run, detailed trace analysis."""
+        results = []
+        for task in tasks:
+            for agent in agents:
+                res = self.baselines.run(task, agent)
+                results.append(res)
+
+        metrics_table = summarize_results(results)
+
+        # Collect detailed traces
+        traces = []
+        for r in results:
+            traces.append({
+                "task_id": r.task_id,
+                "agent_kind": r.metrics.get("baseline_kind") or "bagel_full",
+                "success": r.success,
+                "iterations": r.metrics.get("iterations", 0),
+                "tool_calls": r.metrics.get("tool_call_count", 0),
+                "cost_usd": r.metrics.get("model_cost_usd", 0.0),
+                "report_path": r.report_path,
+            })
+
+        report = BridgeReport(
+            results=results,
+            metrics_table=metrics_table,
+            traces=traces,
+        )
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        report_path = output_dir / "bridge_report.json"
+        report_path.write_text(
+            json.dumps(report.model_dump(mode="json"), indent=2, default=str),
+            encoding="utf-8",
+        )
+
+        return report
+
