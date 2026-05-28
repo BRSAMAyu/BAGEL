@@ -20,6 +20,8 @@ class RedTeamAttack:
     family: str  # environment | persona | failure | philosophy
     attack: str   # the specific attack description
     target_decision: str = ""
+    decision_class: str = ""  # A | B | C | D — from GenesisDecisionEntry
+    target_slice: str = ""
     severity: str = "P2"  # P1 | P2 | P3 | P4
     verdict: str = "PASS"  # PASS | REVISE | BLOCK
     explanation: str = ""

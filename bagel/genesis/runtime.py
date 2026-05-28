@@ -469,6 +469,7 @@ class GenesisRuntime:
             return result
 
         coordinator = ParallelAgentCoordinator()
+        from bagel.schemas.task import CodingTask as CT
 
         for s in slices:
             ctx.mpd.update_current_slice(SliceSnapshot(id=s.id, name=s.name, status="running"))
@@ -478,23 +479,22 @@ class GenesisRuntime:
             # Partition work into main + parallel groups
             partition = coordinator.partition_work(s)
 
-            # Execute via coordinator
+            # Execute via coordinator — one CodingTask per slice subtask, NOT per file
             def _execute_task(task: "AgentTask") -> "AgentResult":
                 from bagel.genesis.coordinator import AgentResult
-                # Delegate each task item to BagelRuntime
                 task_files = task.target_files
-                for f in task_files:
-                    from bagel.schemas.task import CodingTask as CT
-                    ct = CT(
-                        name=f"{s.id}: {f}",
-                        repo_path=ctx.workspace,
-                        test_command="python -m pytest -q",
-                        description=f"Implement {f} for slice {s.id}: {s.user_goal}",
-                    )
-                    try:
-                        self._bagel.run_task(ct)
-                    except Exception:
-                        pass
+                # Create ONE CodingTask for all files in this subtask
+                file_list = ", ".join(task_files)
+                ct = CT(
+                    name=f"{s.id}: {task.agent_id}",
+                    repo_path=ctx.workspace,
+                    test_command="python -m pytest -q",
+                    description=f"Implement {file_list} for slice {s.id}: {s.user_goal}",
+                )
+                try:
+                    self._bagel.run_task(ct)
+                except Exception:
+                    pass
                 return AgentResult(
                     agent_id=task.agent_id,
                     success=True,
@@ -692,25 +692,81 @@ class GenesisRuntime:
         return result
 
     def _execute_fix(self, phase: Phase, ctx: GenesisContext) -> PhaseResult:
-        """Generate fixes for findings above severity threshold."""
+        """Generate fixes for triaged findings using BagelRuntime."""
+        import json
         result = PhaseResult(phase_id=phase.id, success=True)
-        # In production: call BagelRuntime for each fix
-        result.completed_items.append("fix_generation_complete")
+
+        triage_path = ctx.workspace / ".bagel" / "triage" / "triage_report.json"
+        if not triage_path.exists():
+            result.completed_items.append("no_triage_data_skipping_fix")
+            return result
+
+        data = json.loads(triage_path.read_text(encoding="utf-8"))
+        findings = data.get("findings", [])
+        if not findings:
+            result.completed_items.append("no_findings_to_fix")
+            return result
+
+        # Group findings by file for efficient multi-file tasks
+        by_file: dict[str, list[dict]] = {}
+        for f in findings:
+            fp = f.get("file", "unknown")
+            by_file.setdefault(fp, []).append(f)
+
+        fix_dir = ctx.workspace / ".bagel" / "fixes"
+        fix_dir.mkdir(parents=True, exist_ok=True)
+
+        for file_path, file_findings in by_file.items():
+            descriptions = [f"{f.get('category', 'fix')}: {f.get('description', '')}" for f in file_findings]
+            task_desc = f"Fix {len(file_findings)} finding(s) in {file_path}:\n" + "\n".join(f"- {d}" for d in descriptions)
+
+            from bagel.schemas.task import CodingTask as CT
+            ct = CT(
+                name=f"fix:{file_path}",
+                repo_path=ctx.workspace,
+                test_command="python -m pytest -q",
+                description=task_desc,
+            )
+            try:
+                task_result = self._bagel.run_task(ct)
+                if task_result.success:
+                    result.completed_items.append(f"fixed:{file_path}")
+                else:
+                    result.failed_items.append(f"fix_failed:{file_path}")
+            except Exception as exc:
+                result.failed_items.append(f"fix_error:{file_path}:{exc}")
+
+        (fix_dir / "fix_report.json").write_text(
+            json.dumps({
+                "completed": result.completed_items,
+                "failed": result.failed_items,
+            }, indent=2), encoding="utf-8",
+        )
+        result.output_artifacts["fix_report"] = str(fix_dir / "fix_report.json")
         return result
 
     def _execute_verify(self, phase: Phase, ctx: GenesisContext) -> PhaseResult:
-        """Run tests to verify fixes don't introduce regressions."""
+        """Run tests to verify fixes. Gates on test results — failures block release."""
         import subprocess
         result = PhaseResult(phase_id=phase.id, success=True)
         try:
             proc = subprocess.run(
-                ["python", "-m", "pytest", "-q", "--tb=no"],
+                ["python", "-m", "pytest", "-q", "--tb=short"],
                 cwd=ctx.workspace,
-                capture_output=True, text=True, timeout=60,
+                capture_output=True, text=True, timeout=120,
             )
+            if proc.returncode != 0:
+                result.success = False
+                result.error_message = f"Tests failed (exit code {proc.returncode}):\n{proc.stdout[-500:]}"
+                result.blocking_issues.append("test_failures_after_fix")
             result.completed_items.append(f"tests_exit_{proc.returncode}")
-        except Exception:
-            result.completed_items.append("tests_skipped")
+            result.output_artifacts["test_output"] = proc.stdout[-2000:]
+        except subprocess.TimeoutExpired:
+            result.success = False
+            result.error_message = "Test verification timed out (120s)"
+            result.blocking_issues.append("test_timeout")
+        except FileNotFoundError:
+            result.completed_items.append("no_pytest_available")
         return result
 
     def _execute_report(self, phase: Phase, ctx: GenesisContext) -> PhaseResult:

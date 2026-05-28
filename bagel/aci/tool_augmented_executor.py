@@ -75,9 +75,11 @@ class ToolAugmentedExecutor:
 
         for call_idx in range(max_tool_calls):
             # Dynamic Sliding-Window Context Trimming/Compression
+            # Use verbose history for size checking since format_history_for_model auto-compacts
+            verbose_history = memory._verbose_history()
             history_str = memory.format_history_for_model()
             # If history grows beyond ~50k tokens (approx 200,000 characters) and has at least 3 steps, compress early steps
-            if len(history_str) > 200000 and len(memory.steps) >= 3:
+            if len(verbose_history) > 200000 and len(memory.steps) >= 3:
                 try:
                     steps_to_compress = memory.steps[:-2]
                     steps_to_keep = memory.steps[-2:]
