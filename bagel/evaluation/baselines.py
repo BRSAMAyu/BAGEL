@@ -137,6 +137,39 @@ class BaselineRunner:
 
     def __init__(self, config: BagelConfig | None = None) -> None:
         self.config = config or BagelConfig()
+        self._token_total = 0
+        self._token_in_total = 0
+        self._token_out_total = 0
+        self._cost_total = 0.0
+
+    def _call_model(
+        self,
+        gateway: ModelGateway,
+        executor_config: Any,
+        messages: list[ChatMessage],
+        schema: type,
+    ) -> tuple[Any, ModelResponse | None]:
+        """Call model and accumulate token usage into runner-level counters."""
+        if not (executor_config and executor_config.enabled):
+            return None, None
+        try:
+            parsed, response = gateway.complete_structured(
+                "executor", executor_config, messages, schema
+            )
+            self._token_in_total += response.token_in
+            self._token_out_total += response.token_out
+            self._token_total += response.token_in + response.token_out
+            self._cost_total += response.cost_usd
+            return parsed, response
+        except Exception:
+            return None, None
+
+    def _flush_token_metrics(self, metrics: dict[str, Any]) -> None:
+        """Write accumulated token counters into the metrics dict."""
+        metrics["token_cost"] = self._token_total
+        metrics["token_in"] = self._token_in_total
+        metrics["token_out"] = self._token_out_total
+        metrics["model_cost_usd"] = round(self._cost_total, 6)
 
     # ------------------------------------------------------------------
     # Public entry point
@@ -186,14 +219,8 @@ class BaselineRunner:
     # ------------------------------------------------------------------
 
     def _run_single_pass(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
-        """Single attempt, no retry, no belief pre-commit.
-
-        1. Read task
-        2. Generate one patch
-        3. Run tests
-        4. Report result
-        No iteration, no attribution.
-        """
+        """Single attempt, no retry, no belief pre-commit."""
+        self._reset_token_counters()
         started = time.time()
         sandbox = LocalSandbox()
         wm = WorkspaceManager(self.config.runtime.runs_dir)
@@ -212,6 +239,7 @@ class BaselineRunner:
             metrics["tool_call_count"] += 1
 
             if not patch:
+                self._flush_token_metrics(metrics)
                 return self._finalize_result(
                     False, run_id, task, workspace, wm, sandbox, metrics, started, ""
                 )
@@ -220,6 +248,7 @@ class BaselineRunner:
             metrics["tool_call_count"] += 1
 
             if patch_result.exit_code != 0:
+                self._flush_token_metrics(metrics)
                 return self._finalize_result(
                     False, run_id, task, workspace, wm, sandbox, metrics, started, patch
                 )
@@ -238,6 +267,7 @@ class BaselineRunner:
                 metrics["recovery_after_first_failure"] = False
                 metrics["final_success_rate"] = 0.0
 
+            self._flush_token_metrics(metrics)
             return self._finalize_result(
                 success, run_id, task, workspace, wm, sandbox, metrics, started, patch
             )
@@ -252,27 +282,21 @@ class BaselineRunner:
         executor_config: Any,
     ) -> str:
         """Generate a single patch via model or deterministic fallback."""
-        if executor_config and executor_config.enabled:
-            try:
-                messages = [
-                    ChatMessage(role="system", content="You are a coding agent. Produce a unified diff patch to fix the task. Output ONLY the patch, no explanation."),
-                    ChatMessage(
-                        role="user",
-                        content=f"Task: {task.description}\nTarget files: {task.target_files}\nTest: {task.test_command}\n\nFiles:\n{json.dumps(file_contents)}"
-                    ),
-                ]
-                _, response = gateway.complete_structured(
-                    "executor", executor_config, messages, str
-                )
-                return response.raw_text
-            except Exception:
-                pass
+        messages = [
+            ChatMessage(role="system", content="You are a coding agent. Produce a unified diff patch to fix the task. Output ONLY the patch, no explanation."),
+            ChatMessage(
+                role="user",
+                content=f"Task: {task.description}\nTarget files: {task.target_files}\nTest: {task.test_command}\n\nFiles:\n{json.dumps(file_contents)}"
+            ),
+        ]
+        _, response = self._call_model(gateway, executor_config, messages, str)
+        if response is not None:
+            return response.raw_text
 
-        # Deterministic fallback: use the executor's repair patch
+        # Deterministic fallback
         from bagel.agents.executor import DeterministicExecutor
         executor = DeterministicExecutor()
         try:
-            from bagel.schemas.feedback import FeedbackNode
             dummy_belief = BeliefCommit(
                 identity=BeliefIdentity(
                     target_object=task.target_symbol or "target",
@@ -299,21 +323,8 @@ class BaselineRunner:
     # ------------------------------------------------------------------
 
     def _run_react(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
-        """Thought -> Action -> Observation loop.
-
-        Each iteration:
-        1. Think: analyze current state (no structured belief schema)
-        2. Act: generate patch or run command
-        3. Observe: run tests, read output
-
-        Key differences from BAGEL:
-        - No BeliefCommit schema (uses natural language reasoning)
-        - No FIG graph
-        - No evidence matrix
-        - No probe engine
-        - Same tool set as BAGEL executor
-        - Same iteration limit
-        """
+        """Thought -> Action -> Observation loop."""
+        self._reset_token_counters()
         started = time.time()
         sandbox = LocalSandbox()
         wm = WorkspaceManager(self.config.runtime.runs_dir)
@@ -403,6 +414,7 @@ class BaselineRunner:
             metrics["final_success_rate"] = 1.0 if success else 0.0
             metrics["patch_correctness"] = success
             metrics["wasted_retry_ratio"] = max(0, metrics["iterations"] - (1 if success else 0)) / max(1, metrics["iterations"])
+            self._flush_token_metrics(metrics)
 
             return self._finalize_result(
                 success, run_id, task, workspace, wm, sandbox, metrics, started, final_patch
@@ -419,25 +431,20 @@ class BaselineRunner:
         executor_config: Any,
     ) -> dict[str, str]:
         """One ReAct think-act step. Returns dict with action_type and content."""
-        if executor_config and executor_config.enabled:
-            try:
-                obs_text = "\n---\n".join(observations[-5:]) if observations else "(no observations yet)"
-                messages = [
-                    ChatMessage(role="system", content=_REACT_SYSTEM_PROMPT),
-                    ChatMessage(role="user", content=_REACT_USER_TEMPLATE.format(
-                        task_description=task.description,
-                        target_files=", ".join(task.target_files),
-                        test_command=task.test_command,
-                        file_contents=json.dumps(file_contents),
-                        observations=obs_text,
-                    )),
-                ]
-                _, response = gateway.complete_structured(
-                    "executor", executor_config, messages, dict
-                )
-                return response.parsed
-            except Exception:
-                pass
+        obs_text = "\n---\n".join(observations[-5:]) if observations else "(no observations yet)"
+        messages = [
+            ChatMessage(role="system", content=_REACT_SYSTEM_PROMPT),
+            ChatMessage(role="user", content=_REACT_USER_TEMPLATE.format(
+                task_description=task.description,
+                target_files=", ".join(task.target_files),
+                test_command=task.test_command,
+                file_contents=json.dumps(file_contents),
+                observations=obs_text,
+            )),
+        ]
+        parsed, response = self._call_model(gateway, executor_config, messages, dict)
+        if response is not None:
+            return parsed
 
         # Deterministic fallback
         from bagel.agents.executor import DeterministicExecutor
@@ -468,17 +475,8 @@ class BaselineRunner:
     # ------------------------------------------------------------------
 
     def _run_reflexion(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
-        """Reflection after failure, inject into next attempt.
-
-        Each iteration:
-        1. Attempt task
-        2. If failure, generate reflection: "What went wrong and what to try differently"
-        3. Inject reflection into next attempt's context
-        4. Retry with accumulated reflections
-
-        Reflection is capped at N tokens to prevent context inflation.
-        Max K reflection cycles.
-        """
+        """Reflection after failure, inject into next attempt."""
+        self._reset_token_counters()
         started = time.time()
         sandbox = LocalSandbox()
         wm = WorkspaceManager(self.config.runtime.runs_dir)
@@ -571,6 +569,7 @@ class BaselineRunner:
             metrics["patch_correctness"] = success
             metrics["wasted_retry_ratio"] = max(0, metrics["iterations"] - (1 if success else 0)) / max(1, metrics["iterations"])
             metrics["reflections_generated"] = len(reflections)
+            self._flush_token_metrics(metrics)
 
             return self._finalize_result(
                 success, run_id, task, workspace, wm, sandbox, metrics, started, final_patch
@@ -588,26 +587,21 @@ class BaselineRunner:
         executor_config: Any,
     ) -> str:
         """Generate a patch attempt with accumulated reflections."""
-        if executor_config and executor_config.enabled:
-            try:
-                reflections_text = "\n".join(f"- {r}" for r in reflections) if reflections else "(no reflections yet)"
-                messages = [
-                    ChatMessage(role="system", content=_REFLEXION_SYSTEM_PROMPT),
-                    ChatMessage(role="user", content=_REFLEXION_USER_TEMPLATE.format(
-                        task_description=task.description,
-                        target_files=", ".join(task.target_files),
-                        test_command=task.test_command,
-                        file_contents=json.dumps(file_contents),
-                        reflections=reflections_text,
-                        last_test_output=last_test_output or "(no test output yet)",
-                    )),
-                ]
-                _, response = gateway.complete_structured(
-                    "executor", executor_config, messages, dict
-                )
-                return response.parsed.get("content", response.raw_text)
-            except Exception:
-                pass
+        reflections_text = "\n".join(f"- {r}" for r in reflections) if reflections else "(no reflections yet)"
+        messages = [
+            ChatMessage(role="system", content=_REFLEXION_SYSTEM_PROMPT),
+            ChatMessage(role="user", content=_REFLEXION_USER_TEMPLATE.format(
+                task_description=task.description,
+                target_files=", ".join(task.target_files),
+                test_command=task.test_command,
+                file_contents=json.dumps(file_contents),
+                reflections=reflections_text,
+                last_test_output=last_test_output or "(no test output yet)",
+            )),
+        ]
+        parsed, response = self._call_model(gateway, executor_config, messages, dict)
+        if response is not None:
+            return parsed.get("content", response.raw_text)
 
         # Deterministic fallback
         from bagel.agents.executor import DeterministicExecutor
@@ -642,30 +636,24 @@ class BaselineRunner:
         executor_config: Any,
     ) -> str | None:
         """Generate a reflection on what went wrong."""
-        if executor_config and executor_config.enabled:
-            try:
-                messages = [
-                    ChatMessage(
-                        role="system",
-                        content="You are reflecting on a failed coding attempt. "
-                                "Explain what went wrong and what to try differently. "
-                                f"Keep your response under {_MAX_REFLECTION_TOKENS} tokens. "
-                                "Output plain text only.",
-                    ),
-                    ChatMessage(
-                        role="user",
-                        content=f"Task: {task.description}\n\nPatch attempted:\n{patch[:1000]}\n\n"
-                                f"Test output:\n{test_output[:1000]}\n\n"
-                                "What went wrong and what should be tried differently?",
-                    ),
-                ]
-                _, response = gateway.complete_structured(
-                    "executor", executor_config, messages, str
-                )
-                # Truncate to token cap (approximate: 4 chars per token)
-                return response.raw_text[: _MAX_REFLECTION_TOKENS * 4]
-            except Exception:
-                return None
+        messages = [
+            ChatMessage(
+                role="system",
+                content="You are reflecting on a failed coding attempt. "
+                        "Explain what went wrong and what to try differently. "
+                        f"Keep your response under {_MAX_REFLECTION_TOKENS} tokens. "
+                        "Output plain text only.",
+            ),
+            ChatMessage(
+                role="user",
+                content=f"Task: {task.description}\n\nPatch attempted:\n{patch[:1000]}\n\n"
+                        f"Test output:\n{test_output[:1000]}\n\n"
+                        "What went wrong and what should be tried differently?",
+            ),
+        ]
+        _, response = self._call_model(gateway, executor_config, messages, str)
+        if response is not None:
+            return response.raw_text[: _MAX_REFLECTION_TOKENS * 4]
         return "Previous attempt failed. Try a different approach."
 
     # ------------------------------------------------------------------
@@ -673,15 +661,8 @@ class BaselineRunner:
     # ------------------------------------------------------------------
 
     def _run_fixed_multi_agent(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
-        """Fixed multi-agent: coder + reviewer.
-
-        1. Coder generates patch
-        2. Reviewer reviews patch (natural language)
-        3. If reviewer rejects, coder revises
-        4. Run tests
-
-        No structured belief, no evidence matrix, no probes.
-        """
+        """Fixed multi-agent: coder + reviewer."""
+        self._reset_token_counters()
         started = time.time()
         sandbox = LocalSandbox()
         wm = WorkspaceManager(self.config.runtime.runs_dir)
@@ -774,6 +755,7 @@ class BaselineRunner:
             metrics["patch_correctness"] = success
             metrics["wasted_retry_ratio"] = max(0, metrics["iterations"] - (1 if success else 0)) / max(1, metrics["iterations"])
             metrics["review_rounds"] = metrics.get("iterations", 1)
+            self._flush_token_metrics(metrics)
 
             return self._finalize_result(
                 success, run_id, task, workspace, wm, sandbox, metrics, started, final_patch
@@ -790,25 +772,20 @@ class BaselineRunner:
         executor_config: Any,
     ) -> dict[str, str]:
         """Coder agent step: generate a patch."""
-        if executor_config and executor_config.enabled:
-            try:
-                feedback_section = f"\nReviewer feedback:\n{reviewer_feedback}" if reviewer_feedback else ""
-                messages = [
-                    ChatMessage(role="system", content=_CODER_SYSTEM_PROMPT),
-                    ChatMessage(role="user", content=_CODER_USER_TEMPLATE.format(
-                        task_description=task.description,
-                        target_files=", ".join(task.target_files),
-                        test_command=task.test_command,
-                        file_contents=json.dumps(file_contents),
-                        reviewer_feedback=feedback_section,
-                    )),
-                ]
-                _, response = gateway.complete_structured(
-                    "executor", executor_config, messages, dict
-                )
-                return response.parsed
-            except Exception:
-                pass
+        feedback_section = f"\nReviewer feedback:\n{reviewer_feedback}" if reviewer_feedback else ""
+        messages = [
+            ChatMessage(role="system", content=_CODER_SYSTEM_PROMPT),
+            ChatMessage(role="user", content=_CODER_USER_TEMPLATE.format(
+                task_description=task.description,
+                target_files=", ".join(task.target_files),
+                test_command=task.test_command,
+                file_contents=json.dumps(file_contents),
+                reviewer_feedback=feedback_section,
+            )),
+        ]
+        parsed, response = self._call_model(gateway, executor_config, messages, dict)
+        if response is not None:
+            return parsed
 
         # Deterministic fallback
         from bagel.agents.executor import DeterministicExecutor
@@ -843,24 +820,19 @@ class BaselineRunner:
         executor_config: Any,
     ) -> dict[str, Any]:
         """Reviewer agent step: review the proposed patch."""
-        if executor_config and executor_config.enabled:
-            try:
-                messages = [
-                    ChatMessage(role="system", content=_REVIEWER_SYSTEM_PROMPT),
-                    ChatMessage(role="user", content=_REVIEWER_USER_TEMPLATE.format(
-                        task_description=task.description,
-                        target_files=", ".join(task.target_files),
-                        test_command=task.test_command,
-                        patch=patch[:3000],
-                        explanation=explanation,
-                    )),
-                ]
-                _, response = gateway.complete_structured(
-                    "executor", executor_config, messages, dict
-                )
-                return response.parsed
-            except Exception:
-                pass
+        messages = [
+            ChatMessage(role="system", content=_REVIEWER_SYSTEM_PROMPT),
+            ChatMessage(role="user", content=_REVIEWER_USER_TEMPLATE.format(
+                task_description=task.description,
+                target_files=", ".join(task.target_files),
+                test_command=task.test_command,
+                patch=patch[:3000],
+                explanation=explanation,
+            )),
+        ]
+        parsed, response = self._call_model(gateway, executor_config, messages, dict)
+        if response is not None:
+            return parsed
 
         # Deterministic fallback: always approve
         return {"approved": True, "feedback": ""}
@@ -990,6 +962,12 @@ class BaselineRunner:
     # ------------------------------------------------------------------
     # Shared helpers
     # ------------------------------------------------------------------
+
+    def _reset_token_counters(self) -> None:
+        self._token_total = 0
+        self._token_in_total = 0
+        self._token_out_total = 0
+        self._cost_total = 0.0
 
     @staticmethod
     def _empty_metrics() -> dict[str, Any]:

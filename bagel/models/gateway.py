@@ -397,8 +397,11 @@ class ModelGateway:
     # ------------------------------------------------------------------
     def validate_structured_output(self, role: ModelRole, model_id: str, prompt: str, raw_output: str, schema: type[T]) -> tuple[T, ModelResponse]:
         adapter = TypeAdapter(schema)
-        json_text = extract_json_object(raw_output)
-        parsed = adapter.validate_json(json_text)
+        if schema is str:
+            parsed = raw_output
+        else:
+            json_text = extract_json_object(raw_output)
+            parsed = adapter.validate_json(json_text)
         response = ModelResponse(
             role=role,
             model_id=model_id,
