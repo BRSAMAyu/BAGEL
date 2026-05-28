@@ -415,7 +415,10 @@ class StaticAnalyzer:
         if limit <= 0:
             return []
         source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source)
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
         anchors: list[NecessityCandidate] = []
         for node in ast.walk(tree):
             lineno = getattr(node, "lineno", 0)
