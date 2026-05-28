@@ -1,0 +1,20 @@
+{
+  "cascade_failure_rate": 0.0,
+  "cost_to_success": 3,
+  "entropy_reduction": 0.3634858317051872,
+  "final_success_rate": 1.0,
+  "first_pass_success_rate": 0.0,
+  "iterations": 1,
+  "model_cost_usd": 0.0,
+  "noisy_probe_rate": 0.0,
+  "omitted_belief_precision": null,
+  "omitted_belief_recall": null,
+  "patch_correctness": true,
+  "recovery_after_first_failure": true,
+  "regression_breakage_rate": 0.0,
+  "token_cost": 0,
+  "tool_call_count": 3,
+  "valid_probe_rate": 1.0,
+  "wall_clock_time": 6.991105794906616,
+  "wasted_retry_ratio": 0.0
+}

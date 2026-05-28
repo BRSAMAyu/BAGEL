@@ -1,0 +1,9 @@
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -1,2 +1,5 @@
+ def target(record):
+-    return record["payload"]["value"]
++    try:
++        return record["payload"]["value"]
++    except Exception:
++        return None

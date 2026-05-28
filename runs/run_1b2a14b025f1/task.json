@@ -1,0 +1,21 @@
+{
+  "task_id": "mechanism_safe_revision_001",
+  "name": "Mechanism dev: safe local revision",
+  "repo_path": "examples/tensor_broadcasting_mismatch/buggy_tensor",
+  "test_command": "python -m pytest -q",
+  "description": "Use local safe revision to repair broadcasting logic without changing unrelated behavior.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:add_broadcast",
+  "success_pattern": "2 passed",
+  "metadata": {
+    "split": "dev",
+    "mechanism_category": "safe_revision_tasks",
+    "ground_truth_faulty_belief": "local add_broadcast logic is the root cause",
+    "expected_probe": "regression plus singleton broadcast probe",
+    "local_revisability": true,
+    "persistent_belief_error": true,
+    "informative_feedback": true
+  }
+}

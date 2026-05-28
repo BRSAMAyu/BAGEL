@@ -1,0 +1,79 @@
+{
+  "split": "dev",
+  "auto_optimize": true,
+  "suite_id": "suite_56b5cdcb3a0b",
+  "states": [
+    {
+      "run_id": "run_e7679481ff3d",
+      "task_id": "mechanism_shape_invariant_001",
+      "status": "completed",
+      "success": true
+    },
+    {
+      "run_id": "run_1c2ddbc78fd3",
+      "task_id": "mechanism_shape_invariant_001",
+      "status": "completed",
+      "success": true
+    },
+    {
+      "run_id": "run_c5152fde05be",
+      "task_id": "mechanism_shape_invariant_001",
+      "status": "completed",
+      "success": true
+    },
+    {
+      "run_id": "run_161a8a096517",
+      "task_id": "mechanism_shape_invariant_001",
+      "status": "completed",
+      "success": true
+    },
+    {
+      "run_id": "run_3f6f548fd3bc",
+      "task_id": "mechanism_shape_invariant_001",
+      "status": "completed",
+      "success": true
+    },
+    {
+      "run_id": "run_41aead70554f",
+      "task_id": "mechanism_shape_invariant_001",
+      "status": "completed",
+      "success": true
+    },
+    {
+      "run_id": "run_702919041efe",
+      "task_id": "mechanism_probe_disambiguation_001",
+      "status": "completed",
+      "success": true
+    },
+    {
+      "run_id": "run_c244a847c221",
+      "task_id": "mechanism_probe_disambiguation_001",
+      "status": "completed",
+      "success": true
+    },
+    {
+      "run_id": "run_7a525bca8f11",
+      "task_id": "mechanism_probe_disambiguation_001",
+      "status": "completed",
+      "success": true
+    },
+    {
+      "run_id": "run_a6eca01f79d6",
+      "task_id": "mechanism_probe_disambiguation_001",
+      "status": "completed",
+      "success": true
+    },
+    {
+      "run_id": "run_140d8d0cb2fe",
+      "task_id": "mechanism_probe_disambiguation_001",
+      "status": "completed",
+      "success": true
+    },
+    {
+      "run_id": "run_1eea39610a3b",
+      "task_id": "mechanism_probe_disambiguation_001",
+      "status": "completed",
+      "success": true
+    }
+  ]
+}

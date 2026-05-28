@@ -1,0 +1,8 @@
+diff --git a/bagel_target.py b/bagel_target.py
+index 7f9f51f..fb27d04 100644
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -1,2 +1,2 @@
+ def target(batch):
+-    return [row[0] + row[1] for row in batch]
++    return [sum(row[:2]) for row in batch if row]

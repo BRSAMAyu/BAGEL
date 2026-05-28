@@ -1,0 +1,38 @@
+{
+  "task_id": "dtype_promotion_003",
+  "name": "Mechanism Dev v2: dtype_promotion 003",
+  "repo_path": "examples/mechanism_tasks/dtype_promotion_003/repo",
+  "test_command": "python -m pytest -q",
+  "description": "Fix a dtype/promotion hidden failure: integer inputs are truncated while float cases appear reasonable.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "split": "dev",
+    "mechanism_suite": "mechanism_dev_v2",
+    "mechanism_family": "dtype_promotion",
+    "mechanism_tags": [
+      "dtype_promotion",
+      "controlled_dev",
+      "executable_feedback"
+    ],
+    "expected_faulty_belief": "Integer normalization can be safely rounded without losing required precision.",
+    "expected_probe_type": "change_dtype(int64)/float precision probe",
+    "safe_revision": true,
+    "t_err_over_t": 0.6,
+    "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,3 +1,3 @@\n def target(values):\n-    total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    total = sum(values) or 1\n+    return [round(v / total * 100) for v in values]\n",
+    "best_of_n_candidate_patches": [
+      "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,3 +1,3 @@\n def target(values):\n-    total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    total = sum(values) or 1\n+    return [round(v / total * 100) for v in values]\n",
+      "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,3 +1,5 @@\n def target(values):\n-    total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    total = float(sum(values))\n+    if total == 0.0:\n+        return [0.0 for _ in values]\n+    return [float(v) / total * 100.0 for v in values]\n"
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_probe",
+      "bagel_random_probe"
+    ],
+    "controlled_mechanism_dev": true,
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,3 +1,3 @@\n def target(values):\n-    total = sum(values)\n-    return [int(v / total * 100) for v in values]\n+    total = sum(values) or 1\n+    return [round(v / total * 100) for v in values]\n",
+    "bagel_repair_patch_hidden_from_baseline": true
+  }
+}

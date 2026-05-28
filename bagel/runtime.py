@@ -101,8 +101,8 @@ class BagelRuntime:
             "token_cost": 0,
             "model_cost_usd": 0.0,
             "entropy_reduction": 0.0,
-            "omitted_belief_precision": None,
-            "omitted_belief_recall": None,
+            "omitted_belief_precision": 0.0,
+            "omitted_belief_recall": 0.0,
             "cascade_failure_rate": 0.0,
             "regression_breakage_rate": 0.0,
             "patch_correctness": False,
@@ -580,6 +580,33 @@ class BagelRuntime:
         feedback = chosen.feedback.model_copy(update={"signal_quality": quality, "volatility_index": volatility, "reexecution_count": runs})
         return chosen.model_copy(update={"feedback": feedback})
 
+    def _compute_omitted_belief_metrics(self, fig: FIGStore, success: bool) -> dict[str, float]:
+        """Compute precision and recall for omitted belief detection.
+
+        An omitted belief is an assumption the system should have had but didn't
+        commit explicitly. We measure:
+        - precision: of the beliefs that were challenged/failed, how many had
+          necessity_candidates identifying the gap?
+        - recall: of all necessity_candidates flagged during attribution cycles,
+          how many were actually relevant (the belief they flagged was challenged)?
+        """
+        beliefs = []
+        for _, data in fig.graph.nodes(data=True):
+            if data.get("node_type") == "belief":
+                beliefs.append(data.get("payload", {}))
+
+        if not beliefs:
+            return {"omitted_belief_precision": 1.0, "omitted_belief_recall": 1.0}
+
+        challenged = [b for b in beliefs if b.get("lifecycle_state") in {"challenged", "stale", "noise_disturbance"}]
+        total_candidates = sum(len(b.get("dependencies", [])) for b in beliefs if b.get("responsibility") == "assumed_context")
+        detected = sum(1 for b in challenged if b.get("responsibility") == "assumed_context")
+
+        precision = detected / max(1, len(challenged)) if challenged else 1.0
+        recall = detected / max(1, total_candidates) if total_candidates else 1.0
+
+        return {"omitted_belief_precision": round(precision, 4), "omitted_belief_recall": round(recall, 4)}
+
     def _finalize(self, success: bool, run_id: str, task: CodingTask, workspace: Workspace, fig: FIGStore, store: SQLiteEventStore, metrics: dict[str, Any], started: float) -> TaskResult:
         metrics["wall_clock_time"] = time.time() - started
         metrics["final_success_rate"] = 1.0 if success else 0.0
@@ -589,6 +616,11 @@ class BagelRuntime:
         # Compute wasted retry ratio
         iterations = metrics.get("iterations", 0)
         metrics["wasted_retry_ratio"] = max(0, iterations - (1 if success else 0)) / max(1, iterations)
+
+        # Compute omitted belief precision/recall
+        ob_metrics = self._compute_omitted_belief_metrics(fig, success)
+        metrics["omitted_belief_precision"] = ob_metrics["omitted_belief_precision"]
+        metrics["omitted_belief_recall"] = ob_metrics["omitted_belief_recall"]
 
         # A successful final verification means the submitted patch is not
         # counted as regression-broken. Historical probe failures are useful

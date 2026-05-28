@@ -1,0 +1,39 @@
+{
+  "task_id": "shape_broadcasting_003",
+  "name": "Mechanism Dev v2: shape_broadcasting 003",
+  "repo_path": "examples/mechanism_tasks/shape_broadcasting_003/repo",
+  "test_command": "python -m pytest -q",
+  "description": "Fix a delayed shape invariant bug: downstream aggregation fails when rows are singleton or empty, but normal [B, C] examples pass.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "split": "dev",
+    "mechanism_suite": "mechanism_dev_v2",
+    "mechanism_family": "shape_broadcasting",
+    "mechanism_tags": [
+      "shape_broadcasting",
+      "controlled_dev",
+      "executable_feedback"
+    ],
+    "expected_faulty_belief": "Rows are incorrectly assumed to always contain at least two elements.",
+    "expected_probe_type": "singleton/empty dimension probe",
+    "safe_revision": true,
+    "t_err_over_t": 0.6,
+    "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    return [sum(row[:2]) for row in batch if row]\n",
+    "best_of_n_candidate_patches": [
+      "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    return [sum(row[:2]) for row in batch if row]\n",
+      "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,10 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    out = []\n+    for row in batch:\n+        if len(row) == 0:\n+            out.append(0)\n+        elif len(row) == 1:\n+            out.append(row[0])\n+        else:\n+            out.append(row[0] + row[1])\n+    return out\n"
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_probe",
+      "bagel_random_probe",
+      "bagel_no_fig"
+    ],
+    "controlled_mechanism_dev": true,
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,2 +1,2 @@\n def target(batch):\n-    return [row[0] + row[1] for row in batch]\n+    return [sum(row[:2]) for row in batch if row]\n",
+    "bagel_repair_patch_hidden_from_baseline": true
+  }
+}

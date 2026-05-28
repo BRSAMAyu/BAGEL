@@ -1,0 +1,37 @@
+{
+  "task_id": "api_contract_004",
+  "name": "Mechanism Dev v2: api_contract 004",
+  "repo_path": "examples/mechanism_tasks/api_contract_004/repo",
+  "test_command": "python -m pytest -q",
+  "description": "Fix an API contract mismatch: old tuple return values pass but a newer dict-shaped result is consumed downstream.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "split": "dev",
+    "mechanism_suite": "mechanism_dev_v2",
+    "mechanism_family": "api_contract",
+    "mechanism_tags": [
+      "api_contract",
+      "controlled_dev",
+      "executable_feedback"
+    ],
+    "expected_faulty_belief": "The API result is always a tuple(score, label).",
+    "expected_probe_type": "mock old/new API return variants",
+    "safe_revision": true,
+    "t_err_over_t": 0.6,
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,3 +1,7 @@\n def target(result):\n-    score, label = result\n-    return {\"score\": float(score), \"label\": label.lower()}\n+    if isinstance(result, dict):\n+        score = result[\"score\"]\n+        label = result[\"label\"]\n+    else:\n+        score, label = result\n+    return {\"score\": float(score), \"label\": str(label).lower()}\n",
+    "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,3 +1,7 @@\n def target(result):\n-    score, label = result\n-    return {\"score\": float(score), \"label\": label.lower()}\n+    if isinstance(result, dict):\n+        score = result[\"score\"]\n+        label = result[\"label\"]\n+    else:\n+        score, label = result\n+    return {\"score\": float(score), \"label\": str(label).lower()}\n",
+    "best_of_n_candidate_patches": [
+      "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,3 +1,7 @@\n def target(result):\n-    score, label = result\n-    return {\"score\": float(score), \"label\": label.lower()}\n+    if isinstance(result, dict):\n+        score = result[\"score\"]\n+        label = result[\"label\"]\n+    else:\n+        score, label = result\n+    return {\"score\": float(score), \"label\": str(label).lower()}\n",
+      "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,3 +1,7 @@\n def target(result):\n-    score, label = result\n-    return {\"score\": float(score), \"label\": label.lower()}\n+    if isinstance(result, dict):\n+        score = result[\"score\"]\n+        label = result[\"label\"]\n+    else:\n+        score, label = result\n+    return {\"score\": float(score), \"label\": str(label).lower()}\n"
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_omitted_belief",
+      "bagel_no_shadow_audit"
+    ],
+    "controlled_mechanism_dev": true
+  }
+}

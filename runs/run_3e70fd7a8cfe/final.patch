@@ -1,0 +1,9 @@
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -1,2 +1,5 @@
+ def target(record):
+-    return record["payload"]["value"]
++    payload = record.get("payload") or {}
++    if "value" in payload:
++        return payload["value"]
++    return record.get("value")

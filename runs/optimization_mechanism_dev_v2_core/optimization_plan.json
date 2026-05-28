@@ -1,0 +1,13 @@
+[
+  {
+    "title": "No automatic patch recommended",
+    "suspected_module": "ExperimentHarness",
+    "allowed_automatic": false,
+    "rationale": "Current Dev subset met early guardrails or lacks statistically meaningful failures.",
+    "proposed_changes": [
+      "Scale to a larger Dev/Validation subset before changing behavior."
+    ],
+    "validation_commands": [],
+    "rollback_condition": "Reject if tests fail, event replay fails, or primary metric regresses."
+  }
+]

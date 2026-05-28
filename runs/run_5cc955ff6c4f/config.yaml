@@ -1,0 +1,61 @@
+arbiter:
+  alpha_survival: 0.5
+  entropy_threshold: 1.0
+  tau_conflict: 1.5
+  temperature: 1.0
+  theta_high: 1.0
+  theta_low: 0.5
+models:
+  executor:
+    allow_deterministic_fallback: true
+    api_key_env: OPENAI_API_KEY
+    base_url: https://api.minimaxi.com/v1
+    enabled: false
+    input_cost_per_m_tokens: 0.0
+    max_completion_tokens: 2048
+    max_retries: 2
+    model: MiniMax-M2.7
+    output_cost_per_m_tokens: 0.0
+    provider: minimax
+    reasoning_split: true
+    temperature: 1.0
+    timeout_seconds: 120
+    top_p: 0.95
+  primary_auditor:
+    allow_deterministic_fallback: true
+    api_key_env: OPENAI_API_KEY
+    base_url: https://api.minimaxi.com/v1
+    enabled: false
+    input_cost_per_m_tokens: 0.0
+    max_completion_tokens: 2048
+    max_retries: 2
+    model: MiniMax-M2.7
+    output_cost_per_m_tokens: 0.0
+    provider: minimax
+    reasoning_split: true
+    temperature: 1.0
+    timeout_seconds: 120
+    top_p: 0.95
+probe:
+  max_probes_per_failure: 3
+  max_tiebreaker_probes: 2
+  preflight_type_profiling: true
+  require_sanity_check: true
+  timeout_seconds: 60
+  volatility_reexecutions: 3
+revision:
+  cascade_risk_threshold: 0.6
+  lazy_stale_marking: true
+  max_topological_impact: 8
+  use_shadow_worktree: true
+runtime:
+  max_iterations: 20
+  max_tokens: 200000
+  max_wall_time_minutes: 60
+  meta_budget_fraction: 0.3
+  runs_dir: runs
+  snapshot_isolation: true
+static_analysis:
+  extract_necessity_max_distance: 2
+  extract_necessity_max_new_beliefs: 5
+  identity_fallback: lexical_structural_hybrid

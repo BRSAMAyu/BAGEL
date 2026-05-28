@@ -1,0 +1,8 @@
+--- a/bagel_target.py
++++ b/bagel_target.py
+@@ -1,2 +1,4 @@
+ def target(items):
+-    return items[0]["name"].strip().lower()
++    if len(items) > 0:
++        return items[0]["name"].strip().lower()
++    return ""
