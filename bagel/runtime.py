@@ -42,6 +42,7 @@ from bagel.aci.editing import StrReplaceTool, InsertTool
 from bagel.aci.execution import RunTestsTool, RunCommandTool
 from bagel.aci.repo_analysis import RepoMapTool, GetDepsTool
 from bagel.aci.context_manager import ContextManager
+from bagel.aci.execution_context import ExecutionContext
 from bagel.aci.tool_augmented_executor import ToolAugmentedExecutor
 
 
@@ -324,10 +325,17 @@ class BagelRuntime:
             context_manager.record_error({"message": prev_feedback.observed_summary})
 
         executor_config = self.config.models.get("executor")
+        exec_ctx = ExecutionContext(
+            run_id=run_id,
+            workspace_root=workspace.root,
+            phase="repair",
+            target_files=[str(p) for p in task.target_files] if hasattr(task, 'target_files') and task.target_files else [],
+        )
         augmented_executor = ToolAugmentedExecutor(
             self.model_gateway,
             executor_config,
-            fallback=self.executor
+            fallback=self.executor,
+            execution_context=exec_ctx,
         )
 
         repair_action = augmented_executor.propose_repair_with_tools(
