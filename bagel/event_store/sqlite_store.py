@@ -82,17 +82,46 @@ class SQLiteEventStore:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(SCHEMA)
-        self.conn.commit()
+        try:
+            self.conn = sqlite3.connect(self.path, timeout=10.0)
+            self.conn.row_factory = sqlite3.Row
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA busy_timeout=5000")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+            self.conn.executescript(SCHEMA)
+            self.conn.commit()
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError as exc:
+            raise RuntimeError(f"Corrupted event store at {path}: {exc}") from exc
 
     def close(self) -> None:
-        self.conn.close()
+        try:
+            self.conn.close()
+        except Exception:
+            pass
+
+    def _safe_execute(self, sql: str, params: tuple = (), *, commit: bool = False) -> sqlite3.Cursor | None:
+        try:
+            cur = self.conn.execute(sql, params)
+            if commit:
+                self.conn.commit()
+            return cur
+        except sqlite3.OperationalError as exc:
+            self.conn.rollback()
+            if "disk" in str(exc).lower() or "full" in str(exc).lower():
+                raise RuntimeError(f"Disk error in event store: {exc}") from exc
+            raise
+        except sqlite3.DatabaseError as exc:
+            self.conn.rollback()
+            raise RuntimeError(f"Database error in event store: {exc}") from exc
+        except Exception:
+            self.conn.rollback()
+            raise
 
     def append(self, event: EventRecord) -> EventRecord:
         validate_event_type(event.event_type)
-        self.conn.execute(
+        self._safe_execute(
             """
             INSERT INTO events (
               event_id, run_id, task_id, graph_version, event_type, payload_json,
@@ -112,8 +141,8 @@ class SQLiteEventStore:
                 event.prompt_hash,
                 event.output_hash,
             ),
+            commit=True,
         )
-        self.conn.commit()
         return event
 
     def append_event(
@@ -144,13 +173,13 @@ class SQLiteEventStore:
 
     def list_events(self, run_id: str | None = None) -> list[EventRecord]:
         if run_id:
-            rows = self.conn.execute("SELECT * FROM events WHERE run_id = ? ORDER BY created_at, rowid", (run_id,)).fetchall()
+            rows = self._safe_execute("SELECT * FROM events WHERE run_id = ? ORDER BY created_at, rowid", (run_id,)).fetchall()
         else:
-            rows = self.conn.execute("SELECT * FROM events ORDER BY created_at, rowid").fetchall()
+            rows = self._safe_execute("SELECT * FROM events ORDER BY created_at, rowid").fetchall()
         return [self._row_to_event(row) for row in rows]
 
     def load_events_until(self, run_id: str, graph_version: int) -> list[EventRecord]:
-        rows = self.conn.execute(
+        rows = self._safe_execute(
             "SELECT * FROM events WHERE run_id = ? AND graph_version <= ? ORDER BY created_at, rowid",
             (run_id, graph_version),
         ).fetchall()
@@ -169,32 +198,32 @@ class SQLiteEventStore:
 
     def persist_node(self, run_id: str, task_id: str, graph_version: int, node_id: str, node_type: str, status: str, payload: dict[str, Any]) -> None:
         now = utc_ms()
-        self.conn.execute(
+        self._safe_execute(
             "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (node_id, run_id, task_id, graph_version, node_type, status, canonical_json(payload), now, now),
+            commit=True,
         )
-        self.conn.commit()
 
     def persist_edge(self, run_id: str, task_id: str, graph_version: int, edge_id: str, src: str, dst: str, edge_type: str, payload: dict[str, Any] | None = None) -> None:
-        self.conn.execute(
+        self._safe_execute(
             "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (edge_id, run_id, task_id, graph_version, src, dst, edge_type, canonical_json(payload or {}), utc_ms()),
+            commit=True,
         )
-        self.conn.commit()
 
     def persist_artifact(self, artifact_id: str, run_id: str, task_id: str, artifact_type: str, path: Path, metadata: dict[str, Any] | None = None) -> None:
-        self.conn.execute(
+        self._safe_execute(
             "INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (artifact_id, run_id, task_id, artifact_type, str(path), sha256_file(path), canonical_json(metadata or {}), utc_ms()),
+            commit=True,
         )
-        self.conn.commit()
 
     def persist_snapshot(self, snapshot_id: str, run_id: str, task_id: str, graph_version: int, path: Path) -> None:
-        self.conn.execute(
+        self._safe_execute(
             "INSERT INTO snapshots VALUES (?, ?, ?, ?, ?, ?, ?)",
             (snapshot_id, run_id, task_id, graph_version, str(path), sha256_file(path), utc_ms()),
+            commit=True,
         )
-        self.conn.commit()
 
     def validate_run_completeness(self, run_id: str) -> dict[str, Any]:
         """Check whether a run has all required events for a complete trace.
@@ -237,7 +266,7 @@ class SQLiteEventStore:
 
         # Wipe derived data for this run.
         for table in ("nodes", "edges"):
-            self.conn.execute(f"DELETE FROM {table} WHERE run_id = ?", (run_id,))
+            self._safe_execute(f"DELETE FROM {table} WHERE run_id = ?", (run_id,))
         self.conn.commit()
 
         fig = FIGStore()

@@ -4,7 +4,7 @@ import json
 import shutil
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 from bagel.agents.adversarial_auditor import AdversarialAuditor
@@ -42,14 +42,15 @@ from bagel.aci.editing import StrReplaceTool, InsertTool
 from bagel.aci.execution import RunTestsTool, RunCommandTool
 from bagel.aci.repo_analysis import RepoMapTool, GetDepsTool
 from bagel.aci.context_manager import ContextManager
-from bagel.aci.execution_context import ExecutionContext
+from bagel.aci.execution_context import ExecutionContext, PermissionChecker
 from bagel.aci.tool_augmented_executor import ToolAugmentedExecutor
 
 
 
 class BagelRuntime:
-    def __init__(self, config: BagelConfig | None = None) -> None:
+    def __init__(self, config: BagelConfig | None = None, permission_checker: PermissionChecker | None = None) -> None:
         self.config = config or BagelConfig()
+        self.permission_checker = permission_checker
         self.model_gateway = ModelGateway()
         executor_config = self.config.models.get("executor")
         deterministic_executor = DeterministicExecutor()
@@ -77,6 +78,7 @@ class BagelRuntime:
         self._model_token_total = 0
         self._model_cost_total = 0.0
         self.budget = TokenBudgetPartition(max_tokens=self.config.runtime.max_tokens, meta_budget_fraction=self.config.runtime.meta_budget_fraction)
+        self.event_callback: Callable[[str, dict[str, Any], str | None], None] | None = None
 
     def run_task(self, task: CodingTask) -> TaskResult:
         run_id = new_id("run")
@@ -86,7 +88,19 @@ class BagelRuntime:
         self.budget = TokenBudgetPartition(max_tokens=self.config.runtime.max_tokens, meta_budget_fraction=self.config.runtime.meta_budget_fraction)
         workspace = self.workspace_manager.prepare(task.repo_path, run_id, base_commit=task.base_commit)
         store = SQLiteEventStore(workspace.run_dir / "events.sqlite")
-        self.latest_fig = fig = FIGStore()
+        started = time.time()
+        fig = FIGStore()
+        try:
+            return self._run_task_inner(task, run_id, workspace, store, fig, started)
+        except KeyboardInterrupt:
+            self._event(store, run_id, task.task_id, fig, "GracefulShutdownTriggered", {"reason": "KeyboardInterrupt"}, actor="runtime")
+            metrics: dict[str, Any] = {"wall_clock_time": time.time() - started, "final_success_rate": 0.0, "patch_correctness": False, "cost_to_success": None, "wasted_retry_ratio": 0.0, "token_cost": self._model_token_total, "model_cost_usd": self._model_cost_total, "tool_call_count": 0, "iterations": 0, "first_pass_success_rate": 0.0, "valid_probe_rate": 0.0, "noisy_probe_rate": 0.0, "recovery_after_first_failure": False, "entropy_reduction": 0.0, "omitted_belief_precision": 0.0, "omitted_belief_recall": 0.0, "cascade_failure_rate": 0.0, "regression_breakage_rate": 0.0}
+            return self._finalize(False, run_id, task, workspace, fig, store, metrics, started)
+        finally:
+            store.close()
+
+    def _run_task_inner(self, task: CodingTask, run_id: str, workspace: Workspace, store: SQLiteEventStore, fig: FIGStore, started: float) -> TaskResult:
+        self.latest_fig = fig
         self.latest_workspace = workspace
         context_manager = ContextManager()
         tools = [
@@ -114,202 +128,191 @@ class BagelRuntime:
             "wall_clock_time": 0.0,
             "iterations": 0,
         }
-        started = time.time()
-        try:
-            # -- Initialization phase --
-            self._event(store, run_id, task.task_id, fig, EventType.TaskStarted, task.model_dump(mode="json"), actor="runtime")
-            self._event(store, run_id, task.task_id, fig, EventType.RepoPrepared, {"workspace": str(workspace.root), "initial_commit": workspace.initial_commit}, actor="workspace")
-            self._event(store, run_id, task.task_id, fig, EventType.PromptRegistrySnapshot, {"prompts": prompt_registry_snapshot()}, actor="runtime")
-            repo_metadata = self.workspace_manager.detect_metadata(workspace.root)
-            self._event(store, run_id, task.task_id, fig, "RepoMetadataDetected", repo_metadata.model_dump(mode="json"), actor="workspace")
-            install_command = self.workspace_manager.detect_dependency_install_command(repo_metadata)
-            if install_command:
-                self._event(store, run_id, task.task_id, fig, "DependencyInstallDetected", {"command": install_command}, actor="workspace")
-            self._write_reproducibility_inputs(workspace, task)
-            self._event(store, run_id, task.task_id, fig, EventType.GraphInitialized, {"graph_version": fig.version}, actor="graph")
+        # -- Initialization phase --
+        self._event(store, run_id, task.task_id, fig, EventType.TaskStarted, task.model_dump(mode="json"), actor="runtime")
+        self._event(store, run_id, task.task_id, fig, EventType.RepoPrepared, {"workspace": str(workspace.root), "initial_commit": workspace.initial_commit}, actor="workspace")
+        self._event(store, run_id, task.task_id, fig, EventType.PromptRegistrySnapshot, {"prompts": prompt_registry_snapshot()}, actor="runtime")
+        repo_metadata = self.workspace_manager.detect_metadata(workspace.root)
+        self._event(store, run_id, task.task_id, fig, "RepoMetadataDetected", repo_metadata.model_dump(mode="json"), actor="workspace")
+        install_command = self.workspace_manager.detect_dependency_install_command(repo_metadata)
+        if install_command:
+            self._event(store, run_id, task.task_id, fig, "DependencyInstallDetected", {"command": install_command}, actor="workspace")
+        self._write_reproducibility_inputs(workspace, task)
+        self._event(store, run_id, task.task_id, fig, EventType.GraphInitialized, {"graph_version": fig.version}, actor="graph")
 
-            # -- Phase 0: Propose initial beliefs --
-            belief = self.executor.propose_initial_belief(task, fig)
-            if not belief.valid_while_structured:
-                belief = belief.model_copy(update={
-                    "valid_while_structured": [{"file": f, "exists": True} for f in task.target_files]
-                })
-            fig.add_belief(belief)
-            self._event(store, run_id, task.task_id, fig, EventType.BeliefCommitted, belief.model_dump(mode="json"), actor="executor")
-            # Propose context beliefs
-            context_beliefs = self.executor.propose_context_beliefs(task)
-            for cb in context_beliefs:
-                fig.add_belief(cb)
-                self._event(store, run_id, task.task_id, fig, EventType.BeliefCommitted, cb.model_dump(mode="json"), actor="executor")
-            self._record_model_calls(store, run_id, task.task_id, fig, "executor")
-            metrics["token_cost"] = self._model_token_total
-            metrics["model_cost_usd"] = self._model_cost_total
-            self._event(store, run_id, task.task_id, fig, EventType.BeliefValidated, {"belief_id": belief.belief_id, "status": "accepted_nominal"}, actor="validator")
+        # -- Phase 0: Propose initial beliefs --
+        belief = self.executor.propose_initial_belief(task, fig)
+        if not belief.valid_while_structured:
+            belief = belief.model_copy(update={
+                "valid_while_structured": [{"file": f, "exists": True} for f in task.target_files]
+            })
+        fig.add_belief(belief)
+        self._event(store, run_id, task.task_id, fig, EventType.BeliefCommitted, belief.model_dump(mode="json"), actor="executor")
+        # Propose context beliefs
+        context_beliefs = self.executor.propose_context_beliefs(task)
+        for cb in context_beliefs:
+            fig.add_belief(cb)
+            self._event(store, run_id, task.task_id, fig, EventType.BeliefCommitted, cb.model_dump(mode="json"), actor="executor")
+        self._record_model_calls(store, run_id, task.task_id, fig, "executor")
+        metrics["token_cost"] = self._model_token_total
+        metrics["model_cost_usd"] = self._model_cost_total
+        self._event(store, run_id, task.task_id, fig, EventType.BeliefValidated, {"belief_id": belief.belief_id, "status": "accepted_nominal"}, actor="validator")
 
-            # -- Phase 1: Initial test run --
-            test_action = self.executor.propose_test_action(task, belief.belief_id)
-            test_action = self._materialize_action(test_action, workspace, belief)
-            # Backfill belief identity from initial test execution
-            from bagel.agents.executor import backfill_belief_identity
-            updated_belief, is_mismatch = backfill_belief_identity(belief, test_action, self.static, workspace.root)
-            fig.update_belief(updated_belief)
-            fig.add_action(test_action)
-            self._event(store, run_id, task.task_id, fig, EventType.ActionProposed, test_action.model_dump(mode="json"), actor="executor")
+        # -- Phase 1: Initial test run --
+        test_action = self.executor.propose_test_action(task, belief.belief_id)
+        test_action = self._materialize_action(test_action, workspace, belief)
+        # Backfill belief identity from initial test execution
+        from bagel.agents.executor import backfill_belief_identity
+        updated_belief, is_mismatch = backfill_belief_identity(belief, test_action, self.static, workspace.root)
+        fig.update_belief(updated_belief)
+        fig.add_action(test_action)
+        self._event(store, run_id, task.task_id, fig, EventType.ActionProposed, test_action.model_dump(mode="json"), actor="executor")
 
-            feedback = self._execute_action(test_action, task, workspace, fig, store, run_id)
-            metrics["tool_call_count"] += 1
+        feedback = self._execute_action(test_action, task, workspace, fig, store, run_id)
+        metrics["tool_call_count"] += 1
 
-            # Check first-pass success
-            if feedback.result == "passed":
-                metrics["first_pass_success_rate"] = 1.0
-                for active in fig.active_beliefs():
-                    survived = active.model_copy(update={"lifecycle_state": "survived"})
-                    fig.update_belief(survived)
-                    self._event(store, run_id, task.task_id, fig, EventType.BeliefSurvived, {"belief": survived.model_dump(mode="json"), "reason": "first_pass_success"}, actor="runtime")
-                return self._finalize(True, run_id, task, workspace, fig, store, metrics, started)
+        # Check first-pass success
+        if feedback.result == "passed":
+            metrics["first_pass_success_rate"] = 1.0
+            for active in fig.active_beliefs():
+                survived = active.model_copy(update={"lifecycle_state": "survived"})
+                fig.update_belief(survived)
+                self._event(store, run_id, task.task_id, fig, EventType.BeliefSurvived, {"belief": survived.model_dump(mode="json"), "reason": "first_pass_success"}, actor="runtime")
+            return self._finalize(True, run_id, task, workspace, fig, store, metrics, started)
 
-            # -- Phase 2-N: Iteration loop --
-            max_iterations = self.config.runtime.max_iterations
-            max_wall_time = self.config.runtime.max_wall_time_minutes * 60.0
-            iteration = 0
-            done = False
+        # -- Phase 2-N: Iteration loop --
+        max_iterations = self.config.runtime.max_iterations
+        max_wall_time = self.config.runtime.max_wall_time_minutes * 60.0
+        iteration = 0
+        done = False
 
-            while not done and iteration < max_iterations:
-                iteration += 1
-                metrics["iterations"] = iteration
+        while not done and iteration < max_iterations:
+            iteration += 1
+            metrics["iterations"] = iteration
 
-                # Check valid_while_structured constraints
-                for active in list(fig.active_beliefs()):
-                    for cond in active.valid_while_structured:
-                        if cond.get("exists") and cond.get("file"):
-                            file_path = workspace.root / cond.get("file")
-                            if not file_path.exists():
-                                # Target file deleted or not found, stale it
-                                staled = active.model_copy(update={
-                                    "lifecycle_state": "stale",
-                                    "invalidated_by": list(set(active.invalidated_by + ["file_deleted"]))
-                                })
-                                fig.update_belief(staled)
-                                self._event(store, run_id, task.task_id, fig, "BeliefStaledByStructureConstraint", {"belief_id": active.belief_id, "file": cond.get("file")}, actor="runtime")
+            # Check valid_while_structured constraints
+            for active in list(fig.active_beliefs()):
+                for cond in active.valid_while_structured:
+                    if cond.get("exists") and cond.get("file"):
+                        file_path = workspace.root / cond.get("file")
+                        if not file_path.exists():
+                            # Target file deleted or not found, stale it
+                            staled = active.model_copy(update={
+                                "lifecycle_state": "stale",
+                                "invalidated_by": list(set(active.invalidated_by + ["file_deleted"]))
+                            })
+                            fig.update_belief(staled)
+                            self._event(store, run_id, task.task_id, fig, "BeliefStaledByStructureConstraint", {"belief_id": active.belief_id, "file": cond.get("file")}, actor="runtime")
 
-                # Budget pre-check: wall clock
-                elapsed = time.time() - started
-                if elapsed >= max_wall_time:
-                    self._event(store, run_id, task.task_id, fig, "BudgetExhausted", {"reason": "wall_time", "elapsed": elapsed, "limit": max_wall_time}, actor="runtime")
-                    break
+            # Budget pre-check: wall clock
+            elapsed = time.time() - started
+            if elapsed >= max_wall_time:
+                self._event(store, run_id, task.task_id, fig, "BudgetExhausted", {"reason": "wall_time", "elapsed": elapsed, "limit": max_wall_time}, actor="runtime")
+                break
 
-                # Budget pre-check: tokens
-                if self.budget.remaining_executor_tokens <= 0:
-                    self._event(store, run_id, task.task_id, fig, "BudgetExhausted", {"reason": "token_budget", "used": self.budget.executor_tokens, "max": self.budget.max_tokens - self.budget.meta_budget}, actor="runtime")
-                    break
+            # Budget pre-check: tokens
+            if self.budget.remaining_executor_tokens <= 0:
+                self._event(store, run_id, task.task_id, fig, "BudgetExhausted", {"reason": "token_budget", "used": self.budget.executor_tokens, "max": self.budget.max_tokens - self.budget.meta_budget}, actor="runtime")
+                break
 
-                # Budget pre-check: tool calls (rough proxy via iteration * 2)
-                if metrics["tool_call_count"] >= max_iterations * 4:
-                    self._event(store, run_id, task.task_id, fig, "BudgetExhausted", {"reason": "tool_call_budget", "count": metrics["tool_call_count"]}, actor="runtime")
-                    break
+            # Budget pre-check: tool calls (rough proxy via iteration * 2)
+            if metrics["tool_call_count"] >= max_iterations * 4:
+                self._event(store, run_id, task.task_id, fig, "BudgetExhausted", {"reason": "tool_call_budget", "count": metrics["tool_call_count"]}, actor="runtime")
+                break
 
-                self._event(store, run_id, task.task_id, fig, "IterationStarted", {"iteration": iteration, "max_iterations": max_iterations}, actor="runtime")
+            self._event(store, run_id, task.task_id, fig, "IterationStarted", {"iteration": iteration, "max_iterations": max_iterations}, actor="runtime")
 
-                # -- Attribution cycle --
-                is_final_delivery = iteration >= max_iterations
-                cycle = self.attribution_cycle(run_id, task, workspace, store, fig, feedback, is_final_delivery=is_final_delivery)
-                metrics.update(cycle["metrics"])
-                decision: ArbiterDecision = cycle["decision"]
-                safe = cycle["safe"]
+            # -- Attribution cycle --
+            is_final_delivery = iteration >= max_iterations
+            cycle = self.attribution_cycle(run_id, task, workspace, store, fig, feedback, is_final_delivery=is_final_delivery)
+            metrics.update(cycle["metrics"])
+            decision: ArbiterDecision = cycle["decision"]
+            safe = cycle["safe"]
 
-                # Track cascade failure rate (max affected_ratio from safe breakdowns)
-                if safe and safe.breakdowns:
-                    max_ratio = max(item.affected_ratio for item in safe.breakdowns)
-                    metrics["cascade_failure_rate"] = max(metrics.get("cascade_failure_rate", 0.0), max_ratio)
+            # Track cascade failure rate (max affected_ratio from safe breakdowns)
+            if safe and safe.breakdowns:
+                max_ratio = max(item.affected_ratio for item in safe.breakdowns)
+                metrics["cascade_failure_rate"] = max(metrics.get("cascade_failure_rate", 0.0), max_ratio)
 
-                # Automatic Safe Revision Rollback on Safety violations
-                if safe and not safe.is_safe:
-                    rollback_target = workspace.initial_commit
-                    executed_actions = [a for a in fig.actions() if a.status == "executed" and a.parent_workspace_snapshot]
-                    if executed_actions:
-                        rollback_target = executed_actions[-1].parent_workspace_snapshot
-                    self.workspace_manager.restore_checkpoint(workspace.root, rollback_target)
-                    self._event(store, run_id, task.task_id, fig, EventType.AutomaticRollbackExecuted, {
-                        "rollback_target_commit": rollback_target,
-                        "reason": f"Safe revision safety thresholds violated. Status: {safe.status}"
-                    }, actor="safe_revision")
+            # Automatic Safe Revision Rollback on Safety violations
+            if safe and not safe.is_safe:
+                rollback_target = workspace.initial_commit
+                executed_actions = [a for a in fig.actions() if a.status == "executed" and a.parent_workspace_snapshot]
+                if executed_actions:
+                    rollback_target = executed_actions[-1].parent_workspace_snapshot
+                self.workspace_manager.restore_checkpoint(workspace.root, rollback_target)
+                self._event(store, run_id, task.task_id, fig, EventType.AutomaticRollbackExecuted, {
+                    "rollback_target_commit": rollback_target,
+                    "reason": f"Safe revision safety thresholds violated. Status: {safe.status}"
+                }, actor="safe_revision")
 
-                # -- Handle arbiter decision --
-                if decision.decision == "stop_failure":
-                    self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": "stop_failure"}, actor="runtime")
-                    break
+            # -- Handle arbiter decision --
+            if decision.decision == "stop_failure":
+                self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": "stop_failure"}, actor="runtime")
+                break
 
-                if decision.decision == "broader_retry":
-                    self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": "broader_retry"}, actor="runtime")
-                    # Reset: propose fresh beliefs and re-run tests
-                    belief = self.executor.propose_initial_belief(task, fig)
-                    fig.add_belief(belief)
-                    self._event(store, run_id, task.task_id, fig, EventType.BeliefCommitted, belief.model_dump(mode="json"), actor="executor")
-                    self._record_model_calls(store, run_id, task.task_id, fig, "executor")
-                    metrics["token_cost"] = self._model_token_total
-                    metrics["model_cost_usd"] = self._model_cost_total
-                    test_action = self.executor.propose_test_action(task, belief.belief_id)
-                    test_action = self._materialize_action(test_action, workspace, belief)
-                    fig.add_action(test_action)
-                    self._event(store, run_id, task.task_id, fig, EventType.ActionProposed, test_action.model_dump(mode="json"), actor="executor")
-                    feedback = self._execute_action(test_action, task, workspace, fig, store, run_id)
-                    metrics["tool_call_count"] += 1
-                    if feedback.result == "passed":
-                        metrics["recovery_after_first_failure"] = True
-                        for active in fig.active_beliefs():
-                            if active.lifecycle_state in {"challenged", "nominal"}:
-                                survived = active.model_copy(update={"lifecycle_state": "survived"})
-                                fig.update_belief(survived)
-                                self._event(store, run_id, task.task_id, fig, EventType.BeliefSurvived, {"belief": survived.model_dump(mode="json"), "reason": "broader_retry_success"}, actor="runtime")
-                        done = True
-                        continue
+            if decision.decision == "broader_retry":
+                self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": "broader_retry"}, actor="runtime")
+                # Refresh beliefs, then attempt repair with the new perspective
+                belief = self.executor.propose_initial_belief(task, fig)
+                fig.add_belief(belief)
+                self._event(store, run_id, task.task_id, fig, EventType.BeliefCommitted, belief.model_dump(mode="json"), actor="executor")
+                self._record_model_calls(store, run_id, task.task_id, fig, "executor")
+                metrics["token_cost"] = self._model_token_total
+                metrics["model_cost_usd"] = self._model_cost_total
+                # Attempt repair with refreshed belief — don't just re-run tests
+                feedback = self._retry_repair(run_id, task, workspace, store, fig, metrics, belief, feedback, context_manager, tools)
+                if feedback.result == "passed":
+                    metrics["recovery_after_first_failure"] = True
+                    for active in fig.active_beliefs():
+                        if active.lifecycle_state in {"challenged", "nominal"}:
+                            survived = active.model_copy(update={"lifecycle_state": "survived"})
+                            fig.update_belief(survived)
+                            self._event(store, run_id, task.task_id, fig, EventType.BeliefSurvived, {"belief": survived.model_dump(mode="json"), "reason": "broader_retry_success"}, actor="runtime")
+                    done = True
                     continue
+                continue
 
-                if decision.decision == "mark_stale":
-                    # Lazy stale marking already handled inside attribution_cycle
-                    # via SafeRevisionChecker, which calls mark_stale_downstream.
-                    # Wire stale shadow worktrees for JIT regeneration.
-                    if safe and safe.stale_actions:
-                        self._handle_stale_actions(run_id, task, workspace, store, fig, safe.stale_actions)
-                    self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": "mark_stale"}, actor="runtime")
-                    # After stale marking, re-propose and retry
-                    target = decision.target_beliefs[0] if decision.target_beliefs else belief.belief_id
-                    target_belief = next((item for item in fig.active_beliefs() if item.belief_id == target), belief)
-                    feedback = self._retry_repair(run_id, task, workspace, store, fig, metrics, target_belief, feedback, context_manager, tools)
-                    if feedback.result == "passed":
-                        metrics["recovery_after_first_failure"] = True
-                        self._mark_all_survived(store, run_id, task, fig, reason="stale_recovery_success")
-                        done = True
-                    continue
-
-                # revise_belief or request_probe (which was already handled inside
-                # attribution_cycle probe execution)
+            if decision.decision == "mark_stale":
+                # Lazy stale marking already handled inside attribution_cycle
+                # via SafeRevisionChecker, which calls mark_stale_downstream.
+                # Wire stale shadow worktrees for JIT regeneration.
+                if safe and safe.stale_actions:
+                    self._handle_stale_actions(run_id, task, workspace, store, fig, safe.stale_actions)
+                self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": "mark_stale"}, actor="runtime")
+                # After stale marking, re-propose and retry
                 target = decision.target_beliefs[0] if decision.target_beliefs else belief.belief_id
                 target_belief = next((item for item in fig.active_beliefs() if item.belief_id == target), belief)
-
                 feedback = self._retry_repair(run_id, task, workspace, store, fig, metrics, target_belief, feedback, context_manager, tools)
                 if feedback.result == "passed":
                     metrics["recovery_after_first_failure"] = True
-                    self._mark_all_survived(store, run_id, task, fig, reason="repair_success")
+                    self._mark_all_survived(store, run_id, task, fig, reason="stale_recovery_success")
                     done = True
-                    continue
+                continue
 
-                self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": decision.decision, "feedback_result": feedback.result}, actor="runtime")
+            # revise_belief or request_probe (which was already handled inside
+            # attribution_cycle probe execution)
+            target = decision.target_beliefs[0] if decision.target_beliefs else belief.belief_id
+            target_belief = next((item for item in fig.active_beliefs() if item.belief_id == target), belief)
 
-            # -- Finalization: retire all remaining active beliefs on failure --
-            if not done:
-                for active in fig.active_beliefs():
-                    retired = active.model_copy(update={"lifecycle_state": "retired"})
-                    fig.update_belief(retired)
-                    self._event(store, run_id, task.task_id, fig, EventType.BeliefRetired, {"belief": retired.model_dump(mode="json"), "reason": "max_iterations_exhausted"}, actor="runtime")
-                return self._finalize(False, run_id, task, workspace, fig, store, metrics, started)
+            feedback = self._retry_repair(run_id, task, workspace, store, fig, metrics, target_belief, feedback, context_manager, tools)
+            if feedback.result == "passed":
+                metrics["recovery_after_first_failure"] = True
+                self._mark_all_survived(store, run_id, task, fig, reason="repair_success")
+                done = True
+                continue
 
-            return self._finalize(True, run_id, task, workspace, fig, store, metrics, started)
-        except KeyboardInterrupt:
-            self._event(store, run_id, task.task_id, fig, "GracefulShutdownTriggered", {"reason": "KeyboardInterrupt"}, actor="runtime")
+            self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": decision.decision, "feedback_result": feedback.result}, actor="runtime")
+
+        # -- Finalization: retire all remaining active beliefs on failure --
+        if not done:
+            for active in fig.active_beliefs():
+                retired = active.model_copy(update={"lifecycle_state": "retired"})
+                fig.update_belief(retired)
+                self._event(store, run_id, task.task_id, fig, EventType.BeliefRetired, {"belief": retired.model_dump(mode="json"), "reason": "max_iterations_exhausted"}, actor="runtime")
             return self._finalize(False, run_id, task, workspace, fig, store, metrics, started)
-        finally:
-            store.close()
+
+        return self._finalize(True, run_id, task, workspace, fig, store, metrics, started)
 
     def _retry_repair(
         self,
@@ -329,22 +332,34 @@ class BagelRuntime:
             context_manager.record_error({"message": prev_feedback.observed_summary})
 
         executor_config = self.config.models.get("executor")
-        exec_ctx = ExecutionContext.for_runtime(
-            workspace=workspace.root,
-            run_id=run_id,
-        )
-        exec_ctx.phase = "repair"
-        exec_ctx.target_files = [str(p) for p in task.target_files] if hasattr(task, 'target_files') and task.target_files else []
-        augmented_executor = ToolAugmentedExecutor(
-            self.model_gateway,
-            executor_config,
-            fallback=self.executor,
-            execution_context=exec_ctx,
-        )
+        augmented_executor = None
+        if not executor_config or not executor_config.enabled:
+            repair_action = self.executor.propose_repair_action(
+                task,
+                workspace.root,
+                target_belief,
+                prev_feedback,
+                fig=fig,
+            )
+        else:
+            exec_ctx = ExecutionContext.for_runtime(
+                workspace=workspace.root,
+                run_id=run_id,
+                permission_checker=self.permission_checker,
+            )
+            exec_ctx.phase = "repair"
+            exec_ctx.target_files = [str(p) for p in task.target_files] if hasattr(task, 'target_files') and task.target_files else []
+            augmented_executor = ToolAugmentedExecutor(
+                self.model_gateway,
+                executor_config,
+                fallback=self.executor,
+                execution_context=exec_ctx,
+                event_callback=self.event_callback,
+            )
 
-        repair_action = augmented_executor.propose_repair_with_tools(
-            task, target_belief, workspace.root, tools, context_manager, max_tool_calls=10
-        )
+            repair_action = augmented_executor.propose_repair_with_tools(
+                task, target_belief, workspace.root, tools, context_manager, max_tool_calls=10
+            )
         repair_action = self._materialize_action(repair_action, workspace, target_belief)
         # Backfill belief identity from repair action execution
         from bagel.agents.executor import backfill_belief_identity
@@ -481,6 +496,31 @@ class BagelRuntime:
                     deduped.append(probe)
             # Degrade to lightweight single-auditor when meta budget exhausted
             probe_limit = 1 if self.budget.meta_budget_exhausted else self.config.probe.max_probes_per_failure
+            # For heterogeneous audit, ensure probes cover all target beliefs
+            if decision.decision == "trigger_heterogeneous_audit" and len(decision.target_beliefs) > 1:
+                covered = set()
+                prioritized = []
+                remaining = []
+                for probe in deduped:
+                    covers_target = any(b in probe.target_beliefs for b in decision.target_beliefs)
+                    if covers_target:
+                        for b in probe.target_beliefs:
+                            if b in decision.target_beliefs:
+                                covered.add(b)
+                        prioritized.append(probe)
+                    else:
+                        remaining.append(probe)
+                # Generate probes for uncovered target beliefs
+                uncovered = set(decision.target_beliefs) - covered
+                for belief_id in uncovered:
+                    extra = ProbeProposal(
+                        target_beliefs=[belief_id],
+                        mutation_operator="identity",
+                        hypothesis="heterogeneous_audit_coverage",
+                    )
+                    prioritized.append(extra)
+                deduped = prioritized + remaining
+                probe_limit = max(probe_limit, len(prioritized))
             for probe in deduped[:probe_limit]:
                 fig.add_probe(probe)
                 self._event(store, run_id, task.task_id, fig, EventType.ProbeProposed, probe.model_dump(mode="json"), actor="probe_engine")
@@ -634,9 +674,6 @@ class BagelRuntime:
         metrics["omitted_belief_precision"] = ob_metrics["omitted_belief_precision"]
         metrics["omitted_belief_recall"] = ob_metrics["omitted_belief_recall"]
 
-        # A successful final verification means the submitted patch is not
-        # counted as regression-broken. Historical probe failures are useful
-        # diagnostics, but they should not inflate the final benchmark metric.
         if success:
             metrics["regression_breakage_rate"] = 0.0
         else:
@@ -664,14 +701,31 @@ class BagelRuntime:
                     total_after_pass += 1
             metrics["regression_breakage_rate"] = regressions / max(1, total_after_pass) if had_pass else 0.0
 
-        patch_path = workspace.run_dir / "final.patch"
-        final_patch = self.workspace_manager.export_patch(workspace.root, patch_path, base_ref=workspace.initial_commit)
-        metrics_path = workspace.run_dir / "metrics.json"
-        metrics_path.write_text(json.dumps(metrics, indent=2, sort_keys=True), encoding="utf-8")
-        self._event(store, run_id, task.task_id, fig, EventType.TaskSucceeded if success else EventType.TaskFailed, {"success": success, "metrics": metrics}, actor="runtime")
+        final_patch = ""
         report_path = workspace.run_dir / "final_report.md"
-        self._event(store, run_id, task.task_id, fig, EventType.FinalReportGenerated, {"path": str(report_path)}, actor="runtime")
-        report_path = self._write_report(success, task, run_id, workspace, store, fig, metrics, final_patch)
+        try:
+            patch_path = workspace.run_dir / "final.patch"
+            final_patch = self.workspace_manager.export_patch(workspace.root, patch_path, base_ref=workspace.initial_commit)
+        except Exception:
+            pass
+
+        try:
+            metrics_path = workspace.run_dir / "metrics.json"
+            metrics_path.write_text(json.dumps(metrics, indent=2, sort_keys=True), encoding="utf-8")
+        except Exception:
+            pass
+
+        try:
+            self._event(store, run_id, task.task_id, fig, EventType.TaskSucceeded if success else EventType.TaskFailed, {"success": success, "metrics": metrics}, actor="runtime")
+            self._event(store, run_id, task.task_id, fig, EventType.FinalReportGenerated, {"path": str(report_path)}, actor="runtime")
+        except Exception:
+            pass
+
+        try:
+            report_path = self._write_report(success, task, run_id, workspace, store, fig, metrics, final_patch)
+        except Exception:
+            pass
+
         return TaskResult(run_id=run_id, task_id=task.task_id, success=success, final_patch=final_patch, metrics=metrics, report_path=str(report_path), events_path=str(workspace.run_dir / "events.sqlite"))
 
     def _write_report(self, success: bool, task: CodingTask, run_id: str, workspace: Workspace, store: SQLiteEventStore, fig: FIGStore, metrics: dict[str, Any], final_patch: str) -> Path:
@@ -816,6 +870,12 @@ class BagelRuntime:
         elif not isinstance(payload, dict):
             payload = {"value": payload}
         store.append_event(run_id, task_id, fig.version, event_type, payload, actor=actor)
+        if self.event_callback is not None:
+            try:
+                self.event_callback(event_type, dict(payload), actor)
+            except Exception:
+                # Progress streaming must never perturb the repair loop.
+                pass
 
     def _record_model_calls(self, store: SQLiteEventStore, run_id: str, task_id: str, fig: FIGStore, actor: str, executor: Any = None) -> None:
         if executor is None:

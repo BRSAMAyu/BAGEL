@@ -16,18 +16,10 @@ from bagel.cli.tui.widgets.status_bar import TUIStatusBar
 from bagel.cli.tui.css import SCREEN_CSS
 
 
-def _discover_target_files(root: Path, limit: int = 8) -> list[str]:
-    ignored_parts = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "runs", "tests"}
-    candidates: list[Path] = []
-    for pattern in ("*.py", "src/**/*.py", "bagel/**/*.py"):
-        for path in root.glob(pattern):
-            if not path.is_file():
-                continue
-            rel = path.relative_to(root)
-            if any(part in ignored_parts for part in rel.parts):
-                continue
-            candidates.append(rel)
-    return sorted({str(path) for path in candidates})[:limit]
+def _discover_target_files(root: Path, limit: int = 8, prompt: str = "") -> list[str]:
+    from bagel.cli.chat.repl import _discover_target_files as discover
+
+    return discover(root, limit=limit, prompt=prompt)
 
 
 class ChatScreen(Screen):
@@ -132,7 +124,7 @@ class ChatScreen(Screen):
             repo_path=Path.cwd(),
             test_command=test_command,
             description=prompt,
-            target_files=_discover_target_files(Path.cwd()),
+            target_files=_discover_target_files(Path.cwd(), prompt=prompt),
         )
 
         try:

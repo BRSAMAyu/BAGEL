@@ -16,6 +16,12 @@ from bagel.schemas.feedback import FeedbackNode
 from bagel.schemas.task import AgentConfig, CodingTask, TaskResult
 
 
+def _restore_run_workspace(sandbox: LocalSandbox, workspace_root: Path) -> None:
+    """Reset an isolated benchmark run workspace between candidate attempts."""
+    sandbox.run_command("git restore .", workspace_root, timeout=30)
+    sandbox.run_command("git clean -fd", workspace_root, timeout=30)
+
+
 # ---------------------------------------------------------------------------
 # Prompt templates for genuinely distinct baseline behaviors
 # ---------------------------------------------------------------------------
@@ -286,7 +292,13 @@ class BaselineRunner:
     ) -> str:
         """Generate a single patch via model or deterministic fallback."""
         messages = [
-            ChatMessage(role="system", content="You are a coding agent. Produce a unified diff patch to fix the task. Output ONLY the patch, no explanation."),
+            ChatMessage(role="system", content=(
+                "You are a coding agent. Produce a unified diff patch to fix the task. "
+                "Output ONLY the raw unified diff, starting with 'diff --git'. "
+                "Do NOT wrap in markdown. Do NOT add explanations. "
+                "Example format:\n"
+                "diff --git a/file.py b/file.py\n--- a/file.py\n+++ b/file.py\n@@ -1,1 +1,1 @@\n-old\n+new"
+            )),
             ChatMessage(
                 role="user",
                 content=f"Task: {task.description}\nTarget files: {task.target_files}\nTest: {task.test_command}\n\nFiles:\n{json.dumps(file_contents)}"
@@ -294,7 +306,9 @@ class BaselineRunner:
         ]
         _, response = self._call_model(gateway, executor_config, messages, str)
         if response is not None:
-            return response.raw_text
+            from bagel.sandbox.patch_utils import extract_patch
+            extracted = extract_patch(response.raw_text)
+            return extracted.patch or response.raw_text
 
         # Deterministic fallback
         from bagel.agents.executor import DeterministicExecutor
@@ -412,7 +426,7 @@ class BaselineRunner:
                         metrics["had_first_failure"] = True
                         first_failure = False
                     # Revert the patch for a clean slate on the next iteration
-                    sandbox.run_command("git checkout .", workspace.root, timeout=30)
+                    _restore_run_workspace(sandbox, workspace.root)
 
             metrics["final_success_rate"] = 1.0 if success else 0.0
             metrics["patch_correctness"] = success
@@ -566,7 +580,7 @@ class BaselineRunner:
                         reflections = reflections[-_MAX_REFLECTIONS:]
 
                     # Revert for clean slate
-                    sandbox.run_command("git checkout .", workspace.root, timeout=30)
+                    _restore_run_workspace(sandbox, workspace.root)
 
             metrics["final_success_rate"] = 1.0 if success else 0.0
             metrics["patch_correctness"] = success
@@ -729,7 +743,7 @@ class BaselineRunner:
                         first_failure = False
                     reviewer_feedback_text = f"Patch apply failed: {patch_result.stderr}"
                     # Revert
-                    sandbox.run_command("git checkout .", workspace.root, timeout=30)
+                    _restore_run_workspace(sandbox, workspace.root)
                     continue
 
                 # Run tests
@@ -752,7 +766,7 @@ class BaselineRunner:
                         first_failure = False
                     reviewer_feedback_text = f"Tests failed: {test_feedback.observed_summary[:300]}"
                     # Revert for next round
-                    sandbox.run_command("git checkout .", workspace.root, timeout=30)
+                    _restore_run_workspace(sandbox, workspace.root)
 
             metrics["final_success_rate"] = 1.0 if success else 0.0
             metrics["patch_correctness"] = success
@@ -886,7 +900,7 @@ class BaselineRunner:
             patch_result = sandbox.apply_patch(patch, workspace.root, workspace.sandbox_logs_dir)
             metrics["tool_call_count"] += 1
             if patch_result.exit_code != 0:
-                sandbox.run_command("git checkout .", workspace.root, timeout=30)
+                _restore_run_workspace(sandbox, workspace.root)
                 continue
             feedback = sandbox.run_tests(task.test_command, workspace.root, workspace.sandbox_logs_dir, timeout=self.config.probe.timeout_seconds)
             metrics["tool_call_count"] += 1
@@ -894,7 +908,7 @@ class BaselineRunner:
                 success = True
                 break
             metrics["had_first_failure"] = True
-            sandbox.run_command("git checkout .", workspace.root, timeout=30)
+            _restore_run_workspace(sandbox, workspace.root)
         metrics["best_of_n"] = attempts
         metrics["wasted_retry_ratio"] = max(0, attempts - (1 if success else 0)) / max(1, attempts)
         metrics["recovery_after_first_failure"] = bool(success and metrics.get("had_first_failure"))

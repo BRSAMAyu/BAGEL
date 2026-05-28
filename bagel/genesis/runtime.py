@@ -6,6 +6,7 @@ Does NOT modify or call BagelRuntime.run_task() internals.
 from __future__ import annotations
 
 import time
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -63,6 +64,7 @@ class GenesisRuntime:
         # Inner-loop engine — NOT modified, only called
         from bagel.runtime import BagelRuntime
         self._bagel = BagelRuntime(self.config)
+        self._bagel_lock = threading.Lock()
         self._wm = WorkspaceManager(self.config.runtime.runs_dir)
         self._review_orchestrator: "ReviewOrchestrator | None" = None
         self._decision_ledger: "GenesisDecisionLedger | None" = None
@@ -485,16 +487,17 @@ class GenesisRuntime:
             def _execute_task(task: "AgentTask", _slice: "ValueSlice" = s) -> "AgentResult":
                 from bagel.genesis.coordinator import AgentResult
                 task_files = task.target_files
-                # Create ONE CodingTask for all files in this subtask
                 file_list = ", ".join(task_files)
                 ct = CT(
                     name=f"{_slice.id}: {task.agent_id}",
                     repo_path=ctx.workspace,
                     test_command="python -m pytest -q",
                     description=f"Implement {file_list} for slice {_slice.id}: {_slice.user_goal}",
+                    target_files=task_files,
                 )
                 try:
-                    task_result = self._bagel.run_task(ct)
+                    with self._bagel_lock:
+                        task_result = self._bagel.run_task(ct)
                     task_success = task_result.success if hasattr(task_result, 'success') else True
                 except Exception as exc:
                     task_success = False
@@ -720,6 +723,9 @@ class GenesisRuntime:
         fix_dir.mkdir(parents=True, exist_ok=True)
 
         for file_path, file_findings in by_file.items():
+            if file_path == "unknown" or not (ctx.workspace / file_path).is_file():
+                result.failed_items.append(f"fix_skipped_missing_file:{file_path}")
+                continue
             descriptions = [f"{f.get('category', 'fix')}: {f.get('description', '')}" for f in file_findings]
             task_desc = f"Fix {len(file_findings)} finding(s) in {file_path}:\n" + "\n".join(f"- {d}" for d in descriptions)
 
@@ -729,6 +735,7 @@ class GenesisRuntime:
                 repo_path=ctx.workspace,
                 test_command="python -m pytest -q",
                 description=task_desc,
+                target_files=[file_path],
             )
             try:
                 task_result = self._bagel.run_task(ct)
@@ -763,22 +770,23 @@ class GenesisRuntime:
             pass
 
         try:
-            proc = subprocess.run(
+            # Execute tests INSIDE the sandbox, preserving isolation!
+            res = self._bagel.sandbox.run_command(
                 test_command,
-                cwd=ctx.workspace,
-                shell=True,
-                capture_output=True, text=True, timeout=120,
+                ctx.workspace,
+                timeout=120,
+                logs_dir=ctx.workspace / ".bagel" / "sandbox_logs",
             )
-            if proc.returncode != 0:
+            if res.exit_code != 0:
                 result.success = False
-                result.error_message = f"Tests failed (exit code {proc.returncode}):\n{proc.stdout[-500:]}"
+                result.error_message = f"Tests failed (exit code {res.exit_code}):\n{res.stderr[-500:]}"
                 result.blocking_issues.append("test_failures_after_fix")
-            result.completed_items.append(f"tests_exit_{proc.returncode}")
-            result.output_artifacts["test_output"] = proc.stdout[-2000:]
-        except subprocess.TimeoutExpired:
-            result.success = False
-            result.error_message = "Test verification timed out (120s)"
-            result.blocking_issues.append("test_timeout")
+            result.completed_items.append(f"tests_exit_{res.exit_code}")
+            result.output_artifacts["test_output"] = res.stdout[-2000:]
+            if res.timed_out:
+                result.success = False
+                result.error_message = "Test verification timed out (120s)"
+                result.blocking_issues.append("test_timeout")
         except FileNotFoundError:
             result.completed_items.append("no_pytest_available")
         return result

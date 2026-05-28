@@ -161,39 +161,51 @@ class ToolPolicyEngine:
         sandbox has its own validation but the policy engine can short-circuit
         before execution reaches the sandbox.
         """
-        parts = command.split()
-        if not parts:
+        if not command.strip():
             return PolicyDecision(allowed=False, action="deny", reason="empty command")
 
-        executable = Path(parts[0]).name
-
-        # Blocklist (always enforced)
-        if self._blocked_commands and executable in self._blocked_commands:
-            return PolicyDecision(
-                allowed=False,
-                action="deny",
-                reason=f"command {executable!r} blocked by policy",
-                audit_required=True,
-            )
-
-        # Allowed-list (when configured)
-        if self._allowed_commands:
-            if executable not in self._allowed_commands:
+        import shlex
+        import re
+        
+        # Split into segments by shell operators to catch chained bypasses
+        operators = r"\s*(?:&&|\|\||;|\||&)\s*"
+        cmds = re.split(operators, command)
+        
+        for cmd in cmds:
+            if not cmd.strip():
+                continue
+            try:
+                parts = shlex.split(cmd)
+            except ValueError:
+                parts = cmd.split()
+            if not parts:
+                continue
+            executable = Path(parts[0]).name
+            
+            # Blocklist check
+            if self._blocked_commands and executable in self._blocked_commands:
                 return PolicyDecision(
-                    allowed=False,
-                    action="deny",
-                    reason=f"command {executable!r} not in allowed list",
+                    allowed=False, action="deny",
+                    reason=f"command segment {executable!r} blocked by policy",
                     audit_required=True,
                 )
-            # Command passed the allowed-list gate — no need to delegate further.
+            
+            # Allowed-list check
+            if self._allowed_commands and executable not in self._allowed_commands:
+                return PolicyDecision(
+                    allowed=False, action="deny",
+                    reason=f"command segment {executable!r} not in allowed list",
+                    audit_required=True,
+                )
+
+        if self._allowed_commands:
             return PolicyDecision(
                 allowed=True,
                 action="allow",
-                reason=f"command {executable!r} in allowed list",
+                reason="all command segments in allowed list",
                 audit_required=False,
             )
 
-        # Delegate to tool check for run_command
         return self.check_tool("run_command", {"command": command})
 
     # ------------------------------------------------------------------

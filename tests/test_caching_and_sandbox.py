@@ -37,14 +37,19 @@ def test_claude_provider_prompt_caching():
             "id": "msg_123",
             "model": "claude-3-5-sonnet",
             "content": [{"type": "text", "text": '{"thought": "none", "tool": "finish", "args": {}}'}],
-            "usage": {"input_tokens": 10, "output_tokens": 5}
+            "usage": {
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_creation_input_tokens": 8,
+                "cache_read_input_tokens": 0,
+            }
         }).encode("utf-8")
         # Ensure the __enter__ method returns the mock response itself so context manager works
         mock_response.__enter__.return_value = mock_response
         mock_urlopen.return_value = mock_response
         
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
-            provider.chat(messages, config)
+            completion = provider.chat(messages, config)
             
             # Check urllib call arg
             assert mock_urlopen.call_count == 1
@@ -57,9 +62,11 @@ def test_claude_provider_prompt_caching():
             assert all_hdrs.get("anthropic-beta") == "prompt-caching-2024-07-31"
             
             payload = json.loads(request_arg.data.decode("utf-8"))
-            # Caching ephemeral tags must be present
+            # Cache only the stable system prefix. Volatile user messages must
+            # stay uncached even when large.
             assert payload["system"][0]["cache_control"] == {"type": "ephemeral"}
-            assert payload["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+            assert payload["messages"][0]["content"] == "A" * 1200
+            assert completion.usage["cache_creation_input_tokens"] == 8
 
 
 # 2. JSON Extraction and Parsing Auto-recovery
@@ -173,7 +180,7 @@ def test_dynamic_context_window_trimming(tmp_path):
     config = ModelRoleConfig(provider="openai", model="gpt-4", enabled=True)
     executor = ToolAugmentedExecutor(gateway, config)
     
-    # Add steps to WorkingMemory that trigger compression threshold (>200,000 chars)
+    # Add steps to WorkingMemory that trigger compression threshold (>80,000 chars)
     from bagel.memory.working_memory import WorkingMemory
     memory = WorkingMemory()
     
@@ -182,7 +189,7 @@ def test_dynamic_context_window_trimming(tmp_path):
             thought=f"thought {i}",
             tool_name="dummy",
             args={},
-            output="A" * 25000, # Large output to build up character count (>200,000 total)
+            output="A" * 25000, # Large output to build up character count (>80,000 total)
             success=True
         )
         

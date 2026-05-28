@@ -74,9 +74,9 @@ class BagelTUIApp(App):
                 self.cfg.models["executor"].model = model_name
                 self.cfg.models["executor"].enabled = True
 
-        self.runtime = BagelRuntime(self.cfg)
-        self.session_store = SessionStore()
         self.perm_manager = PermissionManager(PermissionMode(mode))
+        self.runtime = BagelRuntime(self.cfg, self.perm_manager)
+        self.session_store = SessionStore()
 
         # Session is created in on_mount after screen push to avoid
         # a Textual CSS layout issue with pydantic model attributes

@@ -174,7 +174,7 @@ class LocalSandbox:
         resource_limits:
             Optional CPU / memory limits (POSIX only, skipped on Darwin).
         """
-        self._validate_command(command)
+        self._validate_command(command, cwd=cwd)
 
         started = time.time()
         env = self._isolated_env(cwd, network=network_enabled)
@@ -280,17 +280,92 @@ class LocalSandbox:
         workspace: Path,
         logs_dir: Path | None = None,
     ) -> CommandResult:
-        """Apply a unified diff patch to *workspace*."""
-        self._validate_patch(patch)
+        """Apply a patch to *workspace*. Extracts diffs from LLM output automatically.
+
+        Handles: pure unified diffs, markdown-wrapped diffs, JSON with patch fields,
+        and str_replace-style edits as a fallback.
+        """
+        from bagel.sandbox.patch_utils import extract_patch, apply_str_replace_edits
+
+        extracted = extract_patch(patch)
+        clean_patch = extracted.patch
+
+        if not clean_patch:
+            return CommandResult(
+                exit_code=1, stdout="", stderr="Patch is empty after extraction",
+                timed_out=False, log_path=None, duration_ms=0,
+            )
+
+        self._validate_patch(clean_patch)
+
+        # If extraction produced str_replace edits, apply those instead
+        if extracted.method == "str_replace":
+            success, result_text = apply_str_replace_edits(clean_patch, workspace)
+            if success:
+                return CommandResult(
+                    exit_code=0, stdout=result_text, stderr="",
+                    timed_out=False, log_path=None, duration_ms=0,
+                )
+            return CommandResult(
+                exit_code=1, stdout="", stderr=f"str_replace failed: {result_text}",
+                timed_out=False, log_path=None, duration_ms=0,
+            )
+
+        # Standard unified diff application
+        if not clean_patch.endswith("\n"):
+            clean_patch += "\n"
         patch_file = (logs_dir or workspace) / f"{new_id('patch')}.diff"
         patch_file.parent.mkdir(parents=True, exist_ok=True)
-        patch_file.write_text(patch, encoding="utf-8")
-        return self.run_command(
+        patch_file.write_text(clean_patch, encoding="utf-8")
+
+        result = self.run_command(
             f"git apply --whitespace=nowarn {shlex.quote(str(patch_file.resolve()))}",
             workspace,
             timeout=30,
             logs_dir=logs_dir,
         )
+
+        if result.exit_code == 0:
+            return result
+
+        # Retry with --3way for better conflict resolution
+        result3 = self.run_command(
+            f"git apply --3way --whitespace=nowarn {shlex.quote(str(patch_file.resolve()))}",
+            workspace,
+            timeout=30,
+            logs_dir=logs_dir,
+        )
+        if result3.exit_code == 0:
+            return result3
+
+        # Last resort: apply each file's diff independently
+        from bagel.sandbox.patch_utils import split_diff_by_file
+        file_diffs = split_diff_by_file(clean_patch)
+        if len(file_diffs) > 1:
+            applied_any = False
+            last_error = ""
+            for single_diff in file_diffs:
+                single_file = (logs_dir or workspace) / f"{new_id('patch')}.diff"
+                single_file.write_text(single_diff, encoding="utf-8")
+                r = self.run_command(
+                    f"git apply --whitespace=nowarn {shlex.quote(str(single_file.resolve()))}",
+                    workspace, timeout=30, logs_dir=logs_dir,
+                )
+                if r.exit_code == 0:
+                    applied_any = True
+                else:
+                    last_error = r.stderr
+            if applied_any:
+                return CommandResult(
+                    exit_code=0, stdout="Applied partial patch (some hunks)",
+                    stderr="", timed_out=False, log_path=None, duration_ms=0,
+                )
+            return CommandResult(
+                exit_code=1, stdout="", stderr=f"All file-level patches failed: {last_error[:500]}",
+                timed_out=False, log_path=None, duration_ms=0,
+            )
+
+        return result
 
     def run_tests(
         self,
@@ -541,7 +616,7 @@ class LocalSandbox:
     # Command validation
     # ------------------------------------------------------------------
 
-    def _validate_command(self, command: str) -> None:
+    def _validate_command(self, command: str, cwd: Path | None = None) -> None:
         """Validate *command* against blocklist and/or whitelist.
 
         Enforces:
@@ -566,6 +641,7 @@ class LocalSandbox:
         # Block inline Python execution: python -c "..."
         # Allow: python -m pytest, python -m unittest, python script.py
         self._check_python_inline(parts)
+        self._check_shell_script_contents(parts, cwd)
 
         # Split parts by shell operators to validate all chained commands
         operators = {";", "&&", "||", "|", "&"}
@@ -604,7 +680,9 @@ class LocalSandbox:
 
     @staticmethod
     def _validate_patch(patch: str) -> None:
-        if "\n--- /" in patch or "\n+++ /" in patch:
+        if not patch:
+            return
+        if patch.startswith("--- /") or patch.startswith("+++ /") or "\n--- /" in patch or "\n+++ /" in patch:
             raise ValueError("absolute paths are not allowed in patches")
 
     @staticmethod
@@ -618,13 +696,23 @@ class LocalSandbox:
             base = Path(part).name
             # Match python, python3, python3.11, python3.12, etc.
             is_python = base == "python" or base.startswith("python3")
-            if is_python and i + 1 < len(parts):
-                next_arg = parts[i + 1]
-                if next_arg == "-c":
-                    raise ValueError(
-                        "inline python execution (python -c) is denied by sandbox policy; "
-                        "use 'python -m <module>' or execute a workspace-local script file"
-                    )
+            if is_python:
+                # Scan for isolated flags (-I, -E, -s)
+                for arg in parts[i + 1:]:
+                    if arg.startswith("-") and not arg.startswith("--"):
+                        flag_chars = arg[1:]
+                        if any(c in flag_chars for c in "IEs"):
+                            raise ValueError(
+                                f"Python flags {arg!r} are blocked in sandbox mode "
+                                "to maintain socket-level network interception."
+                            )
+                if i + 1 < len(parts):
+                    next_arg = parts[i + 1]
+                    if next_arg == "-c":
+                        raise ValueError(
+                            "inline python execution (python -c) is denied by sandbox policy; "
+                            "use 'python -m <module>' or execute a workspace-local script file"
+                        )
             # Check nested: bash -c "python -c ..." or sh -c "python -c ..."
             if base in ("bash", "sh") and i + 1 < len(parts):
                 next_arg = parts[i + 1]
@@ -637,6 +725,59 @@ class LocalSandbox:
                             "inline python execution (python -c) is denied by sandbox policy; "
                             "use 'python -m <module>' or execute a workspace-local script file"
                         )
+
+    @staticmethod
+    def _check_shell_script_contents(parts: list[str], cwd: Path | None) -> None:
+        """Scan directly executed shell scripts for sandbox-bypass commands."""
+        if cwd is None:
+            return
+        for i, part in enumerate(parts):
+            part_name = Path(part).name
+            is_shell = part_name in {"bash", "sh"}
+            is_direct_script = part.startswith("./") or part.endswith(".sh")
+            
+            if not is_shell and not is_direct_script:
+                continue
+                
+            script_arg = None
+            if is_shell:
+                for arg in parts[i + 1:]:
+                    if arg == "-c":
+                        break
+                    if arg.startswith("-"):
+                        continue
+                    script_arg = arg
+                    break
+            else:
+                script_arg = part
+                
+            if not script_arg:
+                continue
+                
+            script_path = Path(script_arg)
+            if not script_path.is_absolute():
+                script_path = cwd / script_path
+            try:
+                resolved_script = script_path.resolve()
+                resolved_cwd = cwd.resolve()
+                if resolved_cwd not in resolved_script.parents and resolved_script != resolved_cwd:
+                    raise ValueError("shell script path escapes workspace")
+                if not resolved_script.is_file():
+                    continue
+                content = resolved_script.read_text(encoding="utf-8", errors="replace")[:50_000]
+            except OSError:
+                continue
+
+            import re
+            if re.search(r"\bpython[0-9.]*\s+-c\b", content):
+                raise ValueError(
+                    "inline python execution (python -c) is denied by sandbox policy; "
+                    "shell scripts may not wrap inline Python"
+                )
+            blocked = sorted(token for token in LocalSandbox.blocked_tokens if re.search(rf"\b{re.escape(token)}\b", content))
+            if blocked:
+                raise ValueError(f"blocked sandbox command token(s) in shell script: {blocked}")
+            break
 
     @staticmethod
     def _summarize(result: CommandResult) -> str:

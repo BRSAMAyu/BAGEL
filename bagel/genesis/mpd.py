@@ -7,6 +7,7 @@ When context is compacted, the MPD is the single source of truth that lets the a
 from __future__ import annotations
 
 import time
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -78,6 +79,7 @@ class MasterProgressDocument:
         self.created_at: float = time.time()
         self.updated_at: float = time.time()
         self._file_path: Path | None = None
+        self._lock = threading.Lock()
 
     # ------------------------------------------------------------------------
     # Persistence
@@ -85,22 +87,26 @@ class MasterProgressDocument:
 
     def load(self, path: Path) -> bool:
         """Load MPD from a .bagel/progress.md file. Returns True if loaded."""
-        self._file_path = path
-        if not path.exists():
-            return False
-        content = path.read_text(encoding="utf-8")
-        self._parse_markdown(content)
-        return True
+        with self._lock:
+            self._file_path = path
+            if not path.exists():
+                return False
+            content = path.read_text(encoding="utf-8")
+            self._parse_markdown(content)
+            return True
 
     def save(self, path: Path | None = None) -> None:
         """Persist MPD to .bagel/progress.md."""
-        target = path or self._file_path
-        if target is None:
-            raise ValueError("No file path set. Call load() or pass path to save().")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(self._render_markdown(), encoding="utf-8")
-        self._file_path = target
-        self.updated_at = time.time()
+        with self._lock:
+            target = path or self._file_path
+            if target is None:
+                raise ValueError("No file path set. Call load() or pass path to save().")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temp_path = target.with_suffix(".tmp")
+            temp_path.write_text(self._render_markdown(), encoding="utf-8")
+            temp_path.replace(target)
+            self._file_path = target
+            self.updated_at = time.time()
 
     # ------------------------------------------------------------------------
     # Mutations
@@ -108,23 +114,25 @@ class MasterProgressDocument:
 
     def update_phase(self, phase_snapshot: PhaseSnapshot) -> None:
         """Update the current running phase."""
-        self.current_phase = phase_snapshot
-        self._sync_phase_lists(phase_snapshot)
+        with self._lock:
+            self.current_phase = phase_snapshot
+            self._sync_phase_lists(phase_snapshot)
 
     def complete_phase(self, phase_snapshot: PhaseSnapshot) -> None:
         """Mark a phase as completed/skipped/failed and update lists."""
-        self._sync_phase_lists(phase_snapshot)
-        if phase_snapshot.status == PhaseStatus.COMPLETED:
-            if not any(p.id == phase_snapshot.id for p in self.completed_phases):
-                self.completed_phases.append(phase_snapshot)
-        elif phase_snapshot.status == PhaseStatus.SKIPPED:
-            if not any(p.id == phase_snapshot.id for p in self.skipped_phases):
-                self.skipped_phases.append(phase_snapshot)
-        elif phase_snapshot.status == PhaseStatus.FAILED:
-            if not any(p.id == phase_snapshot.id for p in self.failed_phases):
-                self.failed_phases.append(phase_snapshot)
-        if self.current_phase and self.current_phase.id == phase_snapshot.id:
-            self.current_phase = None
+        with self._lock:
+            self._sync_phase_lists(phase_snapshot)
+            if phase_snapshot.status == PhaseStatus.COMPLETED:
+                if not any(p.id == phase_snapshot.id for p in self.completed_phases):
+                    self.completed_phases.append(phase_snapshot)
+            elif phase_snapshot.status == PhaseStatus.SKIPPED:
+                if not any(p.id == phase_snapshot.id for p in self.skipped_phases):
+                    self.skipped_phases.append(phase_snapshot)
+            elif phase_snapshot.status == PhaseStatus.FAILED:
+                if not any(p.id == phase_snapshot.id for p in self.failed_phases):
+                    self.failed_phases.append(phase_snapshot)
+            if self.current_phase and self.current_phase.id == phase_snapshot.id:
+                self.current_phase = None
 
     def _sync_phase_lists(self, phase: PhaseSnapshot) -> None:
         """Keep completed/skipped/failed lists in sync with a phase update."""
@@ -139,39 +147,46 @@ class MasterProgressDocument:
                     return
 
     def update_cost(self, total_usd: float, by_role: dict[str, float], tokens_in: int = 0, tokens_out: int = 0) -> None:
-        self.cost = CostSnapshot(
-            total_usd=total_usd,
-            by_role=by_role,
-            total_tokens_in=tokens_in,
-            total_tokens_out=tokens_out,
-        )
+        with self._lock:
+            self.cost = CostSnapshot(
+                total_usd=total_usd,
+                by_role=by_role,
+                total_tokens_in=tokens_in,
+                total_tokens_out=tokens_out,
+            )
 
     def update_current_slice(self, slice_snapshot: SliceSnapshot) -> None:
-        self.current_slice = slice_snapshot
+        with self._lock:
+            self.current_slice = slice_snapshot
 
     def complete_slice(self, slice_snapshot: SliceSnapshot) -> None:
-        if not any(s.id == slice_snapshot.id for s in self.completed_slices):
-            self.completed_slices.append(slice_snapshot)
-        if self.current_slice and self.current_slice.id == slice_snapshot.id:
-            self.current_slice = None
+        with self._lock:
+            if not any(s.id == slice_snapshot.id for s in self.completed_slices):
+                self.completed_slices.append(slice_snapshot)
+            if self.current_slice and self.current_slice.id == slice_snapshot.id:
+                self.current_slice = None
 
     def add_blocking_issue(self, issue: str) -> None:
-        if issue not in self.blocking_issues:
-            self.blocking_issues.append(issue)
+        with self._lock:
+            if issue not in self.blocking_issues:
+                self.blocking_issues.append(issue)
 
     def resolve_blocking_issue(self, issue: str) -> None:
-        if issue in self.blocking_issues:
-            self.blocking_issues.remove(issue)
+        with self._lock:
+            if issue in self.blocking_issues:
+                self.blocking_issues.remove(issue)
 
     def set_next_steps(self, steps: list[str]) -> None:
-        self.next_steps = steps
+        with self._lock:
+            self.next_steps = steps
 
     def add_key_file(self, file_path: str) -> None:
-        if file_path not in self.key_files_modified:
-            self.key_files_modified.append(file_path)
-        # Keep last 50 files max
-        if len(self.key_files_modified) > 50:
-            self.key_files_modified = self.key_files_modified[-50:]
+        with self._lock:
+            if file_path not in self.key_files_modified:
+                self.key_files_modified.append(file_path)
+            # Keep last 50 files max
+            if len(self.key_files_modified) > 50:
+                self.key_files_modified = self.key_files_modified[-50:]
 
     # ------------------------------------------------------------------------
     # System Prompt injection
@@ -352,22 +367,19 @@ class MasterProgressDocument:
 
             elif line.startswith("## Current Phase:"):
                 # Parse phase header: "## Current Phase: ◐ Phase Name (phase_id)"
-                phase_name_match = re.search(r'\)\s*(.+)\s*\(([^)]+)\)\s*$', line)
-                if not phase_name_match:
-                    # Try alternate format: "## Current Phase: Phase Name (phase_id)"
-                    paren_idx = line.rfind("(")
-                    if paren_idx > 0:
-                        phase_id = line[paren_idx+1:].rstrip(")")
-                        phase_name = line[line.index(":")+1:paren_idx].strip()
-                        # Strip status icon prefix
-                        for icon in ["○", "◐", "●", "⊘", "✕"]:
-                            phase_name = phase_name.replace(icon, "").strip()
-                    else:
-                        phase_id = ""
-                        phase_name = line.split(":", 1)[1].strip() if ":" in line else ""
+                # Extract everything after "## Current Phase: "
+                header_body = line.split(":", 2)[-1].strip()  # "◐ Phase Name (phase_id)"
+                # Strip status icons
+                for icon in ["○", "◐", "●", "⊘", "✕"]:
+                    header_body = header_body.replace(icon, "").strip()
+                # Extract (phase_id) from the last parenthesized group
+                paren_idx = header_body.rfind("(")
+                if paren_idx > 0:
+                    phase_id = header_body[paren_idx + 1:].rstrip(")")
+                    phase_name = header_body[:paren_idx].strip()
                 else:
-                    phase_name = phase_name_match.group(1)
-                    phase_id = phase_name_match.group(2)
+                    phase_id = header_body
+                    phase_name = header_body
 
                 status = "pending"
                 started = 0.0
@@ -397,10 +409,9 @@ class MasterProgressDocument:
                 # Parse: "## Completed Phases: id1, id2, id3"
                 phase_ids_str = line.split(":", 1)[1].strip()
                 phase_ids = [pid.strip() for pid in phase_ids_str.split(",") if pid.strip()]
-                # Now parse following lines for details
+                # Parse following detail lines
                 i += 1
                 phase_details: dict[str, dict] = {}
-                detail_idx = 0
 
                 while i < len(lines) and not lines[i].strip().startswith("## "):
                     sl = lines[i].strip()
@@ -416,10 +427,24 @@ class MasterProgressDocument:
                                 dur = float(p_dur_str.rstrip("s"))
                             except ValueError:
                                 pass
-                            # Match to phase ID by position
-                            if detail_idx < len(phase_ids):
-                                phase_details[phase_ids[detail_idx]] = {"name": p_name, "commit": p_commit, "duration": dur}
-                                detail_idx += 1
+                            # Match detail to phase_id by name similarity or position
+                            matched_id = None
+                            for pid in phase_ids:
+                                if pid not in phase_details:
+                                    # Check if name contains id or vice versa
+                                    name_lower = p_name.lower().replace(" ", "_")
+                                    pid_lower = pid.lower()
+                                    if pid_lower in name_lower or name_lower in pid_lower:
+                                        matched_id = pid
+                                        break
+                            if matched_id is None:
+                                # Fallback: assign to first unmatched phase by position
+                                for pid in phase_ids:
+                                    if pid not in phase_details:
+                                        matched_id = pid
+                                        break
+                            if matched_id:
+                                phase_details[matched_id] = {"name": p_name, "commit": p_commit, "duration": dur}
                     i += 1
 
                 # Reconstruct completed PhaseSnapshot objects

@@ -36,6 +36,7 @@ def _discover_target_files(root: Path, limit: int = 8, prompt: str = "") -> list
     if not prompt or "test" not in prompt.lower():
         ignored_parts.add("tests")
     candidates: list[Path] = []
+    seen: set[Path] = set()
     for pattern in ("*.py", "src/**/*.py", "bagel/**/*.py"):
         for path in root.glob(pattern):
             if not path.is_file():
@@ -43,29 +44,34 @@ def _discover_target_files(root: Path, limit: int = 8, prompt: str = "") -> list
             rel = path.relative_to(root)
             if any(part in ignored_parts for part in rel.parts):
                 continue
-            candidates.append(rel)
+            if rel not in seen:
+                candidates.append(rel)
+                seen.add(rel)
 
     # If prompt has keywords, prioritize files whose paths or content match
     if prompt:
-        prompt_lower = prompt.lower()
-        prompt_words = {w for w in prompt_lower.split() if len(w) > 3}
-        scored: list[tuple[int, Path]] = []
-        for path in candidates:
+        import re
+        prompt_words = {
+            w for w in re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{2,}", prompt.lower())
+            if w not in {"the", "and", "for", "with", "from", "this", "that", "bug", "fix"}
+        }
+        scored: list[tuple[int, str, Path]] = []
+        for original_index, path in enumerate(candidates):
             path_str = str(path).lower()
-            score = sum(2 for w in prompt_words if w in path_str)
+            score = sum(5 for w in prompt_words if w in path_str)
             # Light content scan: check first 500 chars for keyword match
-            if score == 0:
-                try:
-                    content = (root / path).read_text(encoding="utf-8", errors="replace")[:500].lower()
-                    score = sum(1 for w in prompt_words if w in content)
-                except OSError:
-                    pass
-            scored.append((-score, path))  # negative for descending sort
+            try:
+                content = (root / path).read_text(encoding="utf-8", errors="replace")[:2000].lower()
+                score += sum(1 for w in prompt_words if w in content)
+            except OSError:
+                pass
+            # Negative score sorts relevant files first; original index preserves
+            # deterministic discovery order among equal scores.
+            scored.append((-score, f"{original_index:06d}:{path}", path))
         scored.sort()
-        candidates = [p for _, p in scored]
+        candidates = [p for _, _, p in scored]
 
-    unique = sorted({str(path) for path in candidates})
-    return unique[:limit]
+    return [str(path) for path in candidates[:limit]]
 
 
 class REPLChatApp:
@@ -82,7 +88,8 @@ class REPLChatApp:
                 self.cfg.models["executor"].model = model_name
                 self.cfg.models["executor"].enabled = True
 
-        self.runtime = BagelRuntime(self.cfg)
+        self.perm_manager = PermissionManager(PermissionMode(mode))
+        self.runtime = BagelRuntime(self.cfg, self.perm_manager)
         self.session_store = SessionStore()
 
         # Reconstruct session or create new
@@ -94,7 +101,6 @@ class REPLChatApp:
         )
         self.session_store.save(self.session)
 
-        self.perm_manager = PermissionManager(PermissionMode(mode))
         self.slash_registry = SlashCommandRegistry()
         setup_default_commands(self.slash_registry, self)
 
@@ -170,12 +176,17 @@ class REPLChatApp:
         target_files = _discover_target_files(Path.cwd(), prompt=prompt_text)
 
         # 2. Build real CodingTask
+        session_context = self._recent_session_context()
         task = CodingTask(
             name="Interactive TUI Repair",
             repo_path=Path.cwd(),
             test_command=test_cmd,
             description=prompt_text,
             target_files=target_files,
+            metadata={
+                "session_history": session_context,
+                "genesis_mpd": self._genesis_mpd or "",
+            },
         )
 
         # 3. Execute real BagelRuntime
@@ -184,7 +195,12 @@ class REPLChatApp:
             self.console.print(f"[bold cyan]🎯 Targeted Workspace Files:[/bold cyan] {target_files}")
             self.console.print("[bold yellow]🚀 Running agent task execution matrix...[/bold yellow]\n")
 
-            result = self.runtime.run_task(task)
+            previous_callback = getattr(self.runtime, "event_callback", None)
+            self.runtime.event_callback = self._stream_runtime_event
+            try:
+                result = self.runtime.run_task(task)
+            finally:
+                self.runtime.event_callback = previous_callback
             
             # Print success/failure outcomes
             if result.success:
@@ -211,6 +227,31 @@ class REPLChatApp:
 
         except Exception as e:
             self.console.print(f"[bold red]Error running active task: {e}[/bold red]")
+
+    def _recent_session_context(self, limit: int = 8) -> str:
+        """Compact recent conversation turns for prompt-context injection."""
+        recent = self.session.messages[-limit:]
+        lines: list[str] = []
+        for msg in recent:
+            content = msg.content.strip().replace("\n", " ")
+            if len(content) > 500:
+                content = content[:497] + "..."
+            lines.append(f"{msg.role}: {content}")
+        return "\n".join(lines)
+
+    def _stream_runtime_event(self, event_type: str, payload: dict[str, Any], actor: str | None = None) -> None:
+        """Render step-level runtime progress while the synchronous task is running."""
+        if event_type in {"IterationStarted", "BudgetExhausted", "AutomaticRollbackExecuted"}:
+            self.console.print(f"[dim]{actor or 'runtime'}:{event_type} {payload}[/dim]")
+        elif event_type == "ToolStepCompleted":
+            tool = payload.get("tool", "tool")
+            ok = "✓" if payload.get("success") else "✗"
+            summary = str(payload.get("output_summary", "")).strip()
+            if len(summary) > 160:
+                summary = summary[:157] + "..."
+            self.console.print(f"[dim]{ok} tool {tool}: {summary}[/dim]")
+        elif event_type in {"ActionRegenerated", "ActionProposed", "FeedbackReceived"}:
+            self.console.print(f"[dim]{actor or 'runtime'}:{event_type}[/dim]")
 
     # ------------------------------------------------------------------
     # Slash Command Handlers

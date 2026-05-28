@@ -16,6 +16,8 @@ from pydantic import Field, TypeAdapter
 from bagel.config.loader import ModelRoleConfig
 from bagel.core.hashing import sha256_json, sha256_text
 from bagel.models.cost_guard import CostAction, CostExceededError, CostGuard
+from bagel.models.provider_capabilities import supports_native_tool_use
+from bagel.models.tool_call_adapter import ToolCallAdapter
 from bagel.schemas.base import StrictBaseModel, canonical_json
 from bagel.utils.token_counter import count_tokens
 
@@ -29,10 +31,10 @@ T = TypeVar("T")
 # Pricing table (USD per million tokens, approximate 2025-2026)
 # ---------------------------------------------------------------------------
 PRICING_TABLE: dict[str, dict[str, float]] = {
-    "claude-sonnet-4-6": {"input": 3.0, "output": 15.0},
-    "claude-opus-4-7": {"input": 15.0, "output": 75.0},
-    "claude-haiku-4-5": {"input": 0.80, "output": 4.0},
-    "gpt-4o": {"input": 2.5, "output": 10.0},
+    "claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "cached_input": 0.30},
+    "claude-opus-4-7": {"input": 15.0, "output": 75.0, "cached_input": 1.50},
+    "claude-haiku-4-5": {"input": 0.80, "output": 4.0, "cached_input": 0.08},
+    "gpt-4o": {"input": 2.5, "output": 10.0, "cached_input": 1.25},
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},
     "deepseek-chat": {"input": 0.14, "output": 0.28},
     "MiniMax-M2.7": {"input": 0.1, "output": 0.1},
@@ -48,7 +50,8 @@ def calculate_cost(
     cached_tokens: int = 0,
 ) -> float:
     """Calculate USD cost for a model call, with prompt cache support."""
-    pricing = PRICING_TABLE.get(model_id, {"input": 1.0, "output": 5.0})
+    pricing_table = load_pricing_table()
+    pricing = pricing_table.get(model_id, {"input": 1.0, "output": 5.0})
     cached_rate = pricing.get("cached_input", pricing["input"])
     non_cached = max(0, token_in - cached_tokens)
     return (
@@ -158,8 +161,11 @@ ROLE_DEFAULT_PROMPTS: dict[str, str] = {
     "executor": (
         "You are the Executor inside BAGEL-Coder. "
         "You must emit schema-valid JSON only. Before any high-impact patch, beliefs must "
-        "be explicit, falsifiable, and actionable. For code_edit actions, produce a real "
-        "unified diff and preserve unrelated code."
+        "be explicit, falsifiable, and actionable. "
+        "For code_edit actions, the 'patch' field MUST contain a valid unified diff "
+        "(starting with 'diff --git'), NOT prose, NOT markdown. "
+        "Produce a machine-applicable diff that can be applied via 'git apply'. "
+        "Preserve unrelated code."
     ),
     "primary_auditor": (
         "You are the Primary Auditor inside BAGEL-Coder. "
@@ -211,6 +217,8 @@ class RunCostLedger:
         token_out: int,
         cost_usd: float,
         latency_ms: int,
+        cache_creation_input_tokens: int = 0,
+        cache_read_input_tokens: int = 0,
     ) -> None:
         entry = {
             "role": role,
@@ -219,6 +227,8 @@ class RunCostLedger:
             "token_out": token_out,
             "cost_usd": cost_usd,
             "latency_ms": latency_ms,
+            "cache_creation_input_tokens": cache_creation_input_tokens,
+            "cache_read_input_tokens": cache_read_input_tokens,
         }
         self.entries.append(entry)
         # Maintain running totals (survive entry trimming)
@@ -282,6 +292,8 @@ class ModelResponse(StrictBaseModel):
     provider: str | None = None
     error: str | None = None
     http_retries: int = 0
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
 
 
 class ChatMessage(StrictBaseModel):
@@ -295,6 +307,8 @@ class ChatCompletion(StrictBaseModel):
     raw_response: dict[str, Any]
     model_id: str
     usage: dict[str, Any] = Field(default_factory=dict)
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ModelProvider(Protocol):
@@ -302,6 +316,16 @@ class ModelProvider(Protocol):
 
     def chat(self, messages: list[ChatMessage], config: ModelRoleConfig) -> ChatCompletion:
         ...
+
+
+class _NativeToolProviderWrapper:
+    def __init__(self, provider: Any, tools: list[dict[str, Any]]) -> None:
+        self.provider = provider
+        self.tools = tools
+        self.provider_name = getattr(provider, "provider_name", "unknown")
+
+    def chat(self, messages: list[ChatMessage], config: ModelRoleConfig) -> ChatCompletion:
+        return self.provider.chat_with_tools(messages, config, self.tools)
 
 
 class MiniMaxProvider:
@@ -639,11 +663,26 @@ class ModelGateway:
         usage = completion.usage
         token_in = int(usage.get("prompt_tokens") or 0)
         token_out = int(usage.get("completion_tokens") or 0)
+        cache_creation = int(usage.get("cache_creation_input_tokens") or 0)
+        cache_read = int(
+            usage.get("cache_read_input_tokens")
+            or usage.get("cached_tokens")
+            or ((usage.get("prompt_tokens_details") or {}).get("cached_tokens") if isinstance(usage.get("prompt_tokens_details"), dict) else 0)
+            or 0
+        )
+
         # Calculate cost: prefer per-role config pricing; fall back to pricing table
         if role_config.input_cost_per_m_tokens > 0 or role_config.output_cost_per_m_tokens > 0:
             cost_usd = (token_in / 1_000_000.0) * role_config.input_cost_per_m_tokens + (token_out / 1_000_000.0) * role_config.output_cost_per_m_tokens
         else:
-            cost_usd = calculate_cost(completion.model_id, token_in, token_out)
+            pricing = self._pricing_table.get(completion.model_id, {"input": 1.0, "output": 5.0})
+            cached_rate = pricing.get("cached_input", pricing["input"])
+            non_cached = max(0, token_in - cache_read)
+            cost_usd = (
+                non_cached / 1_000_000.0 * pricing["input"]
+                + cache_read / 1_000_000.0 * cached_rate
+                + token_out / 1_000_000.0 * pricing["output"]
+            )
 
         # Record actual cost in CostGuard
         self.cost_guard.record(cost_usd)
@@ -656,6 +695,8 @@ class ModelGateway:
                 "latency_ms": elapsed_ms,
                 "provider": role_config.provider,
                 "http_retries": total_http_retries,
+                "cache_creation_input_tokens": cache_creation,
+                "cache_read_input_tokens": cache_read,
             }
         )
         self.ledger.record(
@@ -665,8 +706,113 @@ class ModelGateway:
             token_out=token_out,
             cost_usd=cost_usd,
             latency_ms=elapsed_ms,
+            cache_creation_input_tokens=cache_creation,
+            cache_read_input_tokens=cache_read,
         )
         return parsed, response
+
+    def complete_tool_call(
+        self,
+        role: ModelRole,
+        role_config: ModelRoleConfig,
+        messages: list[ChatMessage],
+        tools: list[dict],
+    ) -> tuple[dict[str, Any], ModelResponse]:
+        if not role_config.enabled or role_config.provider == "none":
+            raise RuntimeError(f"model role is disabled: {role}")
+        provider = self.providers.get(role_config.provider)
+        if provider is None:
+            raise RuntimeError(f"unsupported model provider: {role_config.provider}")
+
+        prompt = canonical_json(
+            {
+                "messages": [message.model_dump(exclude_none=True) for message in messages],
+                "tools": tools,
+            }
+        )
+        t_start = time.monotonic()
+        total_http_retries = 0
+
+        # Cost guard estimation
+        estimated_in = count_tokens(prompt)
+        estimated_out = role_config.max_completion_tokens or 4096
+        pricing = self._pricing_table.get(role_config.model, {"input": 1.0, "output": 5.0})
+        estimated_cost = (
+            estimated_in / 1_000_000 * pricing["input"]
+            + estimated_out / 1_000_000 * pricing["output"]
+        )
+        guard_decision = self.cost_guard.check(estimated_cost)
+        if guard_decision == CostAction.BLOCK:
+            raise CostExceededError(
+                f"CostGuard blocked tool call: estimated ${estimated_cost:.4f} "
+                f"(phase=${self.cost_guard.phase_spend:.4f}/${self.cost_guard.per_phase_max_usd}, "
+                f"run=${self.cost_guard.run_spend:.4f}/${self.cost_guard.per_run_max_usd})"
+            )
+
+        if supports_native_tool_use(role_config.provider) and hasattr(provider, "chat_with_tools"):
+            completion, http_retries = self._chat_with_retry(_NativeToolProviderWrapper(provider, tools), messages, role_config)
+            total_http_retries += http_retries
+        else:
+            raise RuntimeError(f"provider {role_config.provider} does not support chat_with_tools")
+
+        elapsed_ms = int((time.monotonic() - t_start) * 1000)
+        usage = completion.usage
+        token_in = int(usage.get("prompt_tokens") or 0)
+        token_out = int(usage.get("completion_tokens") or 0)
+        cache_creation = int(usage.get("cache_creation_input_tokens") or 0)
+        cache_read = int(
+            usage.get("cache_read_input_tokens")
+            or usage.get("cached_tokens")
+            or ((usage.get("prompt_tokens_details") or {}).get("cached_tokens") if isinstance(usage.get("prompt_tokens_details"), dict) else 0)
+            or 0
+        )
+
+        if role_config.input_cost_per_m_tokens > 0 or role_config.output_cost_per_m_tokens > 0:
+            cost_usd = (token_in / 1_000_000.0) * role_config.input_cost_per_m_tokens + (token_out / 1_000_000.0) * role_config.output_cost_per_m_tokens
+        else:
+            pricing = self._pricing_table.get(completion.model_id, {"input": 1.0, "output": 5.0})
+            cached_rate = pricing.get("cached_input", pricing["input"])
+            non_cached = max(0, token_in - cache_read)
+            cost_usd = (
+                non_cached / 1_000_000.0 * pricing["input"]
+                + cache_read / 1_000_000.0 * cached_rate
+                + token_out / 1_000_000.0 * pricing["output"]
+            )
+
+        self.cost_guard.record(cost_usd)
+
+        decision = ToolCallAdapter(role_config.provider).parse(completion.content, tool_calls=completion.tool_calls)
+
+        response = ModelResponse(
+            role=role,
+            model_id=completion.model_id,
+            prompt_hash=sha256_text(prompt),
+            output_hash=sha256_text(completion.content or canonical_json(completion.tool_calls)),
+            parsed=decision,
+            prompt_text=prompt,
+            raw_text=completion.content,
+            token_in=token_in,
+            token_out=token_out,
+            cost_usd=cost_usd,
+            latency_ms=elapsed_ms,
+            provider=role_config.provider,
+            http_retries=total_http_retries,
+            cache_creation_input_tokens=cache_creation,
+            cache_read_input_tokens=cache_read,
+        )
+
+        self.ledger.record(
+            role=role,
+            model_id=completion.model_id,
+            token_in=token_in,
+            token_out=token_out,
+            cost_usd=cost_usd,
+            latency_ms=elapsed_ms,
+            cache_creation_input_tokens=cache_creation,
+            cache_read_input_tokens=cache_read,
+        )
+
+        return decision, response
 
 
 def extract_json_object(text: str) -> str:

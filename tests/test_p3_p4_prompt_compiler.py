@@ -5,6 +5,7 @@ import hashlib
 
 from bagel.aci.prompt_compiler import CompiledPrompt, PromptCompiler
 from bagel.aci.context_drift_detector import ContextDriftDetector, DriftResult, CRITICAL_FACT_KEYS
+from bagel.aci.tool_augmented_executor import TOOL_HISTORY_SUMMARY_THRESHOLD_CHARS
 from bagel.memory.working_memory import WorkingMemory, _COMPACT_THRESHOLD_CHARS
 
 
@@ -269,3 +270,6 @@ class TestWorkingMemoryCompact:
 
     def test_threshold_is_80k(self):
         assert _COMPACT_THRESHOLD_CHARS == 80_000
+
+    def test_tool_augmented_executor_summary_threshold_is_80k(self):
+        assert TOOL_HISTORY_SUMMARY_THRESHOLD_CHARS == 80_000

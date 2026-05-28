@@ -82,6 +82,46 @@ class _SuccessProvider:
         )
 
 
+class _CachedUsageProvider:
+    provider_name = "mock"
+
+    def chat(self, messages, config):
+        return ChatCompletion(
+            content='{"identity":{"target_object":"t","causal_role":"bug","supported_action_fingerprint":"p"},"claim":"ok","evidence_refs":[],"falsification_condition":"none"}',
+            raw_response={"mock": True},
+            model_id=config.model,
+            usage={
+                "prompt_tokens": 1_000_000,
+                "completion_tokens": 0,
+                "cache_creation_input_tokens": 250_000,
+                "cache_read_input_tokens": 500_000,
+            },
+        )
+
+
+class _NativeToolProvider:
+    provider_name = "openai"
+
+    def chat(self, messages, config):
+        raise AssertionError("native tool path should call chat_with_tools")
+
+    def chat_with_tools(self, messages, config, tools):
+        return ChatCompletion(
+            content="",
+            raw_response={"mock": True},
+            model_id=config.model,
+            usage={"prompt_tokens": 10, "completion_tokens": 1},
+            tool_calls=[
+                {
+                    "function": {
+                        "name": "view",
+                        "arguments": '{"path": "a.py"}',
+                    }
+                }
+            ],
+        )
+
+
 # ---------------------------------------------------------------------------
 # 429 retry test
 # ---------------------------------------------------------------------------
@@ -188,6 +228,58 @@ def test_cost_guard_spike_detection():
     assert guard.check(0.50) == CostAction.WARN
     # A normal call should still be ALLOW
     assert guard.check(0.10) == CostAction.ALLOW
+
+
+def test_gateway_records_cache_metrics_and_discounted_cost():
+    gateway = ModelGateway(
+        providers={"mock": _CachedUsageProvider()},
+        cost_guard=CostGuard(per_call_max_usd=10.0, per_phase_max_usd=1000.0, per_run_max_usd=10000.0),
+    )
+    config = _config(model="claude-sonnet-4-6", max_completion_tokens=1)
+
+    belief, response = gateway.complete_structured(
+        "executor",
+        config,
+        [ChatMessage(role="user", content="test")],
+        BeliefCommit,
+    )
+
+    assert belief.claim == "ok"
+    assert response.cache_creation_input_tokens == 250_000
+    assert response.cache_read_input_tokens == 500_000
+    assert response.cost_usd == pytest.approx(1.65)
+    assert gateway.ledger.entries[-1]["cache_read_input_tokens"] == 500_000
+
+
+def test_gateway_native_tool_call_uses_provider_tool_transport():
+    gateway = ModelGateway(providers={"openai": _NativeToolProvider()})
+    config = ModelRoleConfig(provider="openai", model="gpt-4o", enabled=True)
+
+    decision, response = gateway.complete_tool_call(
+        "executor",
+        config,
+        [ChatMessage(role="user", content="inspect")],
+        [{"name": "view", "description": "view file", "parameters": {"type": "object"}}],
+    )
+
+    assert decision == {"thought": "native tool call: view", "tool": "view", "args": {"path": "a.py"}}
+    assert response.parsed["tool"] == "view"
+
+
+def test_gateway_native_tool_call_respects_cost_guard():
+    gateway = ModelGateway(
+        providers={"openai": _NativeToolProvider()},
+        cost_guard=CostGuard(per_call_max_usd=0.000001, per_phase_max_usd=1.0, per_run_max_usd=1.0),
+    )
+    config = ModelRoleConfig(provider="openai", model="gpt-4o", enabled=True, max_completion_tokens=10_000)
+
+    with pytest.raises(CostExceededError, match="blocked tool call"):
+        gateway.complete_tool_call(
+            "executor",
+            config,
+            [ChatMessage(role="user", content="inspect")],
+            [{"name": "view", "description": "view file", "parameters": {"type": "object"}}],
+        )
 
 
 def test_cost_guard_no_spike_on_empty_history():
