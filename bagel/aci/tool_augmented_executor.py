@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from bagel.aci.context_manager import ContextManager
+from bagel.aci.execution_context import ExecutionContext
 from bagel.aci.tool_base import Tool
 from bagel.config.loader import ModelRoleConfig
 from bagel.memory.working_memory import WorkingMemory
@@ -25,10 +26,11 @@ class StepDecision(BaseModel):
 class ToolAugmentedExecutor:
     """Cognitive Executor managing step-by-step interactive tool execution within iteration turns."""
 
-    def __init__(self, gateway: ModelGateway, role_config: ModelRoleConfig, fallback: Any = None) -> None:
+    def __init__(self, gateway: ModelGateway, role_config: ModelRoleConfig, fallback: Any = None, execution_context: ExecutionContext | None = None) -> None:
         self.gateway = gateway
         self.role_config = role_config
         self.fallback = fallback
+        self.execution_context = execution_context
         self._responses: list[Any] = []
 
     def pop_model_responses(self) -> list[Any]:
@@ -185,6 +187,17 @@ class ToolAugmentedExecutor:
                         output="",
                         error=f"Security error: path '{escaped_path_val}' escapes the workspace boundary."
                     )
+                elif self.execution_context is not None:
+                    perm_decision = self.execution_context.check_permission(decision.tool, decision.args)
+                    if perm_decision == "deny":
+                        from bagel.aci.tool_base import ToolResult
+                        tool_res = ToolResult(
+                            success=False,
+                            output="",
+                            error=f"Permission denied: tool '{decision.tool}' blocked by policy."
+                        )
+                    else:
+                        tool_res = target_tool.run(workspace, decision.args)
                 else:
                     tool_res = target_tool.run(workspace, decision.args)
 

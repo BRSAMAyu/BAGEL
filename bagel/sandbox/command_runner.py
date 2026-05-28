@@ -522,11 +522,17 @@ class LocalSandbox:
     # ------------------------------------------------------------------
 
     def _validate_command(self, command: str) -> None:
-        """Validate *command* against blocklist and/or whitelist."""
+        """Validate *command* against blocklist and/or whitelist.
+
+        Enforces:
+        - Blocklist tokens (rm, curl, etc.)
+        - python -c denial (inline code execution bypasses shell restrictions)
+        - Whitelist/blocklist mode for executables
+        """
         stripped = command.strip()
         if not stripped:
             raise ValueError("empty command")
-            
+
         parts = shlex.split(command)
         if not parts:
             raise ValueError("empty command")
@@ -536,6 +542,10 @@ class LocalSandbox:
         blocked = tokens & self.blocked_tokens
         if blocked:
             raise ValueError(f"blocked sandbox command token(s): {sorted(blocked)}")
+
+        # Block inline Python execution: python -c "..."
+        # Allow: python -m pytest, python -m unittest, python script.py
+        self._check_python_inline(parts)
 
         # Split parts by shell operators to validate all chained commands
         operators = {";", "&&", "||", "|", "&"}
@@ -576,6 +586,23 @@ class LocalSandbox:
     def _validate_patch(patch: str) -> None:
         if "\n--- /" in patch or "\n+++ /" in patch:
             raise ValueError("absolute paths are not allowed in patches")
+
+    @staticmethod
+    def _check_python_inline(parts: list[str]) -> None:
+        """Block dangerous inline Python execution.
+
+        Deny: python -c, python3 -c
+        Allow: python -m pytest, python -m unittest, python script.py
+        """
+        for i, part in enumerate(parts):
+            base = Path(part).name
+            if base in ("python", "python3") and i + 1 < len(parts):
+                next_arg = parts[i + 1]
+                if next_arg == "-c":
+                    raise ValueError(
+                        "inline python execution (python -c) is denied by sandbox policy; "
+                        "use 'python -m <module>' or execute a workspace-local script file"
+                    )
 
     @staticmethod
     def _summarize(result: CommandResult) -> str:
