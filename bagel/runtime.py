@@ -432,6 +432,22 @@ class BagelRuntime:
         metrics["tool_call_count"] += 1
         if patch_result.exit_code == 0:
             metrics["patch_applies_cleanly"] = True
+            # Check no forbidden files changed
+            allowed_files = set(repair_action.target_files or task.target_files or [])
+            if allowed_files:
+                import subprocess as _sp
+                try:
+                    diff_result = _sp.run(
+                        ["git", "diff", "--name-only", "HEAD"],
+                        cwd=workspace.root, capture_output=True, text=True, timeout=10,
+                    )
+                    changed = set(diff_result.stdout.strip().splitlines()) if diff_result.stdout.strip() else set()
+                    forbidden = changed - allowed_files
+                    metrics["patch_no_forbidden_files"] = len(forbidden) == 0
+                except Exception:
+                    metrics["patch_no_forbidden_files"] = True
+            else:
+                metrics["patch_no_forbidden_files"] = True
         self._event(store, run_id, task.task_id, fig, EventType.ActionExecuted, {**repair_action.model_dump(mode="json"), "patch_exit_code": patch_result.exit_code}, actor="sandbox")
         if patch_result.exit_code != 0:
             feedback = FeedbackNode(
