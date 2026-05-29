@@ -75,10 +75,33 @@ CREATE TABLE IF NOT EXISTS snapshots (
   sha256 TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  applied_at INTEGER NOT NULL,
+  description TEXT NOT NULL
+);
 """
+
+INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_events_run_id ON events(run_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_events_run_version ON events(run_id, graph_version);
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(event_type);
+CREATE INDEX IF NOT EXISTS idx_nodes_run_id ON nodes(run_id, node_id);
+CREATE INDEX IF NOT EXISTS idx_nodes_type ON nodes(node_type);
+CREATE INDEX IF NOT EXISTS idx_edges_run_id ON edges(run_id, src_node_id, dst_node_id);
+CREATE INDEX IF NOT EXISTS idx_edges_type ON edges(edge_type);
+CREATE INDEX IF NOT EXISTS idx_artifacts_run_id ON artifacts(run_id);
+CREATE INDEX IF NOT EXISTS idx_snapshots_run_id ON snapshots(run_id, graph_version);
+"""
+
+MIGRATIONS = [
+    (1, "add_indexes_and_migration_table", INDEXES),
+]
 
 
 class SQLiteEventStore:
+    SCHEMA_VERSION = 1
+
     def __init__(self, path: Path) -> None:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -90,6 +113,7 @@ class SQLiteEventStore:
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.executescript(SCHEMA)
             self.conn.commit()
+            self._run_migrations()
         except sqlite3.OperationalError:
             raise
         except sqlite3.DatabaseError as exc:
@@ -100,6 +124,102 @@ class SQLiteEventStore:
             self.conn.close()
         except Exception:
             pass
+
+    def _run_migrations(self) -> None:
+        """Apply forward-only migrations that haven't been applied yet."""
+        applied = set()
+        try:
+            rows = self.conn.execute("SELECT version FROM schema_migrations").fetchall()
+            applied = {row["version"] for row in rows}
+        except sqlite3.OperationalError:
+            pass
+        for version, description, sql in MIGRATIONS:
+            if version not in applied:
+                self.conn.executescript(sql)
+                self.conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)",
+                    (version, utc_ms(), description),
+                )
+                self.conn.commit()
+
+    def schema_version(self) -> int:
+        try:
+            row = self.conn.execute("SELECT MAX(version) as v FROM schema_migrations").fetchone()
+            return row["v"] if row and row["v"] is not None else 0
+        except sqlite3.OperationalError:
+            return 0
+
+    def check_integrity(self) -> dict[str, Any]:
+        """Run integrity checks and return a report."""
+        report: dict[str, Any] = {"ok": True, "issues": []}
+
+        # SQLite integrity check
+        try:
+            result = self.conn.execute("PRAGMA integrity_check").fetchone()
+            if result["integrity_check"] != "ok":
+                report["ok"] = False
+                report["issues"].append(f"SQLite integrity: {result['integrity_check']}")
+        except Exception as exc:
+            report["ok"] = False
+            report["issues"].append(f"Integrity check error: {exc}")
+
+        # Event counts by run
+        try:
+            rows = self.conn.execute(
+                "SELECT run_id, COUNT(*) as cnt FROM events GROUP BY run_id"
+            ).fetchall()
+            report["event_counts"] = {row["run_id"]: row["cnt"] for row in rows}
+        except Exception:
+            pass
+
+        # Orphan nodes (nodes whose run_id has no events)
+        try:
+            orphans = self.conn.execute("""
+                SELECT COUNT(*) as cnt FROM nodes n
+                WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.run_id = n.run_id)
+            """).fetchone()
+            if orphans["cnt"] > 0:
+                report["issues"].append(f"Orphan nodes: {orphans['cnt']}")
+        except Exception:
+            pass
+
+        # Dangling edges (edges referencing non-existent nodes)
+        try:
+            dangling = self.conn.execute("""
+                SELECT COUNT(*) as cnt FROM edges e
+                WHERE NOT EXISTS (SELECT 1 FROM nodes n WHERE n.node_id = e.src_node_id)
+                   OR NOT EXISTS (SELECT 1 FROM nodes n WHERE n.node_id = e.dst_node_id)
+            """).fetchone()
+            if dangling["cnt"] > 0:
+                report["issues"].append(f"Dangling edges: {dangling['cnt']}")
+        except Exception:
+            pass
+
+        # Snapshot consistency
+        try:
+            snap_count = self.conn.execute("SELECT COUNT(*) as cnt FROM snapshots").fetchone()["cnt"]
+            report["snapshot_count"] = snap_count
+        except Exception:
+            pass
+
+        if report["issues"]:
+            report["ok"] = False
+        return report
+
+    def stats(self) -> dict[str, int]:
+        """Return table row counts."""
+        counts: dict[str, int] = {}
+        for table in ("events", "nodes", "edges", "artifacts", "snapshots"):
+            try:
+                row = self.conn.execute(f"SELECT COUNT(*) as cnt FROM {table}").fetchone()
+                counts[table] = row["cnt"]
+            except Exception:
+                counts[table] = -1
+        return counts
+
+    def vacuum(self) -> None:
+        """Run VACUUM to compact the database."""
+        self.conn.execute("VACUUM")
 
     def _safe_execute(self, sql: str, params: tuple = (), *, commit: bool = False) -> sqlite3.Cursor | None:
         try:
@@ -199,7 +319,13 @@ class SQLiteEventStore:
     def persist_node(self, run_id: str, task_id: str, graph_version: int, node_id: str, node_type: str, status: str, payload: dict[str, Any]) -> None:
         now = utc_ms()
         self._safe_execute(
-            "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            """INSERT INTO nodes (node_id, run_id, task_id, graph_version, node_type, status, payload_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(node_id) DO UPDATE SET
+                 graph_version=excluded.graph_version,
+                 status=excluded.status,
+                 payload_json=excluded.payload_json,
+                 updated_at=excluded.updated_at""",
             (node_id, run_id, task_id, graph_version, node_type, status, canonical_json(payload), now, now),
             commit=True,
         )
