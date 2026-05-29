@@ -332,7 +332,11 @@ class SQLiteEventStore:
 
     def persist_edge(self, run_id: str, task_id: str, graph_version: int, edge_id: str, src: str, dst: str, edge_type: str, payload: dict[str, Any] | None = None) -> None:
         self._safe_execute(
-            "INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            """INSERT INTO edges (edge_id, run_id, task_id, graph_version, src_node_id, dst_node_id, edge_type, payload_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(edge_id) DO UPDATE SET
+                 graph_version=excluded.graph_version,
+                 payload_json=excluded.payload_json""",
             (edge_id, run_id, task_id, graph_version, src, dst, edge_type, canonical_json(payload or {}), utc_ms()),
             commit=True,
         )

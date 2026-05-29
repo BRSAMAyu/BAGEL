@@ -113,7 +113,8 @@ class TestDockerOutputCapping:
             (b"out", b"err"),
         ]
         mock_proc.returncode = -1
-        with patch("subprocess.Popen", return_value=mock_proc):
+        with patch.object(sandbox, "_validate_command"), \
+             patch("subprocess.Popen", return_value=mock_proc):
             result = sandbox.run_command("sleep 999", tmp_path, timeout=1)
             assert result.timed_out is True
             assert "Timeout" in result.stderr

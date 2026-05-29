@@ -128,6 +128,9 @@ class DockerSandbox(LocalSandbox):
         if self.mode == "trusted":
             network_enabled = True
 
+        # Validate command against blocklist/allowed-list (inherited from LocalSandbox)
+        self._validate_command(command)
+
         argv = self._build_docker_argv(
             command, cwd,
             env_overrides=env_overrides,

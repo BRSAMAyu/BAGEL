@@ -84,7 +84,13 @@ class FIGStore:
             self.version += 1
 
     def expand_condensed(self, condensed_id: str) -> list[str]:
-        """Expand a condensed node back into its source nodes. Returns restored node IDs."""
+        """Mark a condensed node as expanded. Returns source node IDs from the payload.
+
+        Note: Source nodes were physically removed during condensation and cannot
+        be restored to the active graph. The returned IDs are for reference only
+        (e.g., looking up the original events in the event store). The condensed
+        node itself stays in the graph with status='expanded'.
+        """
         if condensed_id not in self.graph:
             return []
         data = self.graph.nodes[condensed_id]
@@ -92,8 +98,6 @@ class FIGStore:
             return []
         payload = data.get("payload", {})
         source_ids = payload.get("source_nodes", [])
-        # The condensed_from edges point to the original nodes which were removed.
-        # We can't restore them directly, but we mark the condensed node as expanded.
         data["status"] = "expanded"
         self.version += 1
         return source_ids
