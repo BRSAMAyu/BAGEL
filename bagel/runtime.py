@@ -359,6 +359,9 @@ class BagelRuntime:
         if prev_feedback and prev_feedback.observed_summary:
             context_manager.record_error({"message": prev_feedback.observed_summary})
 
+        # Build the intervention contract BEFORE repair to constrain the LLM.
+        pre_contract = self._build_repair_contract(target_belief, task, workspace, prev_feedback)
+
         executor_config = self.config.models.get("executor")
         augmented_executor = None
         if not executor_config or not executor_config.enabled:
@@ -368,6 +371,7 @@ class BagelRuntime:
                 target_belief,
                 prev_feedback,
                 fig=fig,
+                intervention_contract=pre_contract,
             )
         else:
             exec_ctx = ExecutionContext.for_runtime(
@@ -389,25 +393,37 @@ class BagelRuntime:
                 task, target_belief, workspace.root, tools, context_manager, max_tool_calls=10
             )
         repair_action = self._materialize_action(repair_action, workspace, target_belief)
-        intervention = self._proxy_intervention_contract(target_belief, repair_action, task, workspace)
+
+        # Compute fidelity of the generated patch against the intervention contract.
+        fidelity_metrics = compute_fidelity(
+            patch=repair_action.patch or "",
+            contract=pre_contract,
+            workspace=workspace.root,
+        )
         self._event(
-            store,
-            run_id,
-            task.task_id,
-            fig,
+            store, run_id, task.task_id, fig,
             EventType.ProxyInterventionRecorded,
-            intervention.model_dump(mode="json"),
+            {**pre_contract.model_dump(mode="json"), "fidelity_metrics": fidelity_metrics},
             actor="runtime",
         )
+
         # Backfill belief identity from repair action execution
         from bagel.agents.executor import backfill_belief_identity
         updated_belief, is_mismatch = backfill_belief_identity(target_belief, repair_action, self.static, workspace.root)
+
+        # Low-fidelity mutations MUST NOT trigger hard attribution.
+        # A belief involved in a low-fidelity repair cannot receive lifecycle_state
+        # "attributed" which is required for hard attribution in the arbiter.
+        if fidelity_metrics["low_fidelity"] and updated_belief.lifecycle_state in {"nominal", "attributed"}:
+            updated_belief = updated_belief.model_copy(update={"lifecycle_state": "revised"})
+
         fig.update_belief(updated_belief)
         fig.add_action(repair_action)
-        self._event(store, run_id, task.task_id, fig, EventType.ActionRegenerated, repair_action.model_dump(mode="json"), actor="executor")
+        self._event(store, run_id, task.task_id, fig, EventType.ActionRegenerated, {**repair_action.model_dump(mode="json"), "low_fidelity_counterfactual": fidelity_metrics["low_fidelity"]}, actor="executor")
         self._record_model_calls(store, run_id, task.task_id, fig, "executor", executor=augmented_executor)
         metrics["token_cost"] = self._model_token_total
         metrics["model_cost_usd"] = self._model_cost_total
+        metrics["fidelity_pass_rate"] = 0.0 if fidelity_metrics["low_fidelity"] else 1.0
         if repair_action.risk == "high":
             self._event(store, run_id, task.task_id, fig, EventType.IdentityMismatchAlert, repair_action.model_dump(mode="json"), actor="validator")
 
@@ -526,6 +542,55 @@ class BagelRuntime:
                 max_lines_changed=80 if self.config.runtime.profile == "performance_mode" else 40,
                 allow_test_changes=False,
             ),
+            fidelity_proxy=1.0,
+            status="pending",
+        )
+
+    def _build_repair_contract(
+        self,
+        belief: BeliefCommit,
+        task: CodingTask,
+        workspace: Workspace,
+        prev_feedback: FeedbackNode,
+    ) -> ProxyInterventionContract:
+        """Build a ProxyInterventionContract BEFORE repair to constrain the LLM.
+
+        This contract carries the counterfactual priming context: which belief is
+        being revised, what upstream beliefs must stay frozen, what files/symbols
+        may be changed, and which tests are target vs unrelated.
+        """
+        files = task.target_files
+        # Derive test names from feedback for the contract.
+        target_tests = prev_feedback.failure_units if prev_feedback else []
+        return ProxyInterventionContract(
+            original_belief=belief.belief_id,
+            mutated_belief=belief.claim,
+            mutation_purpose="repair",
+            mutation_operator="contract_refinement",
+            frozen_context=FrozenContext(
+                upstream_beliefs=belief.dependencies,
+                unrelated_actions=[
+                    item.action_id
+                    for item in getattr(self, "latest_fig", FIGStore()).actions()
+                    if belief.belief_id not in item.supported_by_beliefs
+                ][:10],
+                api_contracts=belief.valid_while,
+                workspace_snapshot=workspace.initial_commit,
+            ),
+            allowed_change_scope=AllowedChangeScope(
+                files=files,
+                symbols=[task.target_symbol] if task.target_symbol else [],
+                max_lines_changed=80 if self.config.runtime.profile == "performance_mode" else 40,
+                allow_test_changes=False,
+            ),
+            semantic_preservation_checks=[
+                "api_signature_unchanged",
+                "unrelated_tests_pass",
+                "style_drift_below_threshold",
+                "no_dependency_change",
+                "no_unrelated_artifact_touch",
+                *([f"target_test_{t}_passes" for t in target_tests[:5]]),
+            ],
             fidelity_proxy=1.0,
             status="pending",
         )

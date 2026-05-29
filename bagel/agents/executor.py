@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from bagel.schemas.action import ActionProposal
 from bagel.schemas.belief import BeliefCommit, BeliefIdentity
 from bagel.schemas.feedback import FeedbackNode
+from bagel.schemas.intervention import ProxyInterventionContract
 from bagel.schemas.task import CodingTask
 
 if TYPE_CHECKING:
@@ -145,6 +146,7 @@ class DeterministicExecutor:
         belief: BeliefCommit,
         feedback: FeedbackNode,
         fig: FIGStore | None = None,
+        intervention_contract: ProxyInterventionContract | None = None,
     ) -> ActionProposal:
         """Propose a repair action grounded in the given belief.
 

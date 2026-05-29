@@ -10,6 +10,7 @@ from bagel.models.gateway import ChatMessage, ModelGateway, ModelResponse
 from bagel.schemas.action import ActionProposal
 from bagel.schemas.belief import BeliefCommit
 from bagel.schemas.feedback import FeedbackNode
+from bagel.schemas.intervention import ProxyInterventionContract
 from bagel.schemas.task import CodingTask
 
 if TYPE_CHECKING:
@@ -139,6 +140,7 @@ class ModelBackedExecutor:
         belief: BeliefCommit,
         feedback: FeedbackNode,
         fig: FIGStore | None = None,
+        intervention_contract: ProxyInterventionContract | None = None,
     ) -> ActionProposal:
         if not self.role_config.enabled:
             return self.fallback.propose_repair_action(task, workspace, belief, feedback, fig=fig)
@@ -194,6 +196,24 @@ class ModelBackedExecutor:
                 "and include required_checks."
             ),
         }
+
+        # Include the ProxyInterventionContract as structured constraint context
+        # when provided by the runtime. This constrains the LLM to only change
+        # files/lines within the allowed scope and preserves frozen context.
+        if intervention_contract is not None:
+            volatile_prompt["intervention_contract"] = intervention_contract.model_dump(mode="json")
+            volatile_prompt["scope_constraint"] = {
+                "allowed_files": intervention_contract.allowed_change_scope.files,
+                "allowed_symbols": intervention_contract.allowed_change_scope.symbols,
+                "max_lines_changed": intervention_contract.allowed_change_scope.max_lines_changed,
+                "frozen_upstream_beliefs": intervention_contract.frozen_context.upstream_beliefs,
+                "instruction": (
+                    "You may ONLY change files listed in allowed_files. "
+                    "Do NOT modify any files related to frozen_upstream_beliefs. "
+                    "Keep all changes within the allowed scope."
+                ),
+            }
+
         if fig_context:
             volatile_prompt["fig_context"] = fig_context
 
