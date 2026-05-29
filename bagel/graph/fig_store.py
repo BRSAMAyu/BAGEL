@@ -9,6 +9,7 @@ from pydantic import TypeAdapter
 from bagel.schemas.action import ActionProposal
 from bagel.schemas.base import canonical_json, new_id
 from bagel.schemas.belief import BeliefCommit
+from bagel.schemas.bridge import CausalBridgeNode, CondensedNodePayload
 from bagel.schemas.feedback import FeedbackNode
 from bagel.schemas.probe import ProbeProposal
 
@@ -40,6 +41,7 @@ EdgeType = Literal[
     "generated",
     "observed",
     "explains",
+    "bridges",
 ]
 
 
@@ -96,6 +98,53 @@ class FIGStore:
         for belief_id in probe.target_beliefs:
             if belief_id in self.graph:
                 self.add_edge(probe.probe_id, belief_id, "falsifies")
+
+    def add_causal_bridge(self, bridge: CausalBridgeNode) -> None:
+        self._add_node(bridge.bridge_id, "attribution", bridge.bridge_type, bridge.model_dump(mode="json"))
+        if bridge.from_feedback in self.graph:
+            self.add_edge(bridge.from_feedback, bridge.bridge_id, "bridges")
+        if bridge.to_belief in self.graph:
+            self.add_edge(bridge.bridge_id, bridge.to_belief, "bridges")
+
+    def condense_stable_frontier(self, max_nodes: int = 32) -> CondensedNodePayload | None:
+        """Condense stable belief history while preserving expandable events."""
+        if self.graph.number_of_nodes() <= max_nodes:
+            return None
+        stable_states = {"survived", "attributed", "retired", "noise_disturbance"}
+        source_nodes = [
+            node_id
+            for node_id, data in self.graph.nodes(data=True)
+            if data.get("node_type") == "belief" and data.get("status") in stable_states
+        ]
+        if len(source_nodes) < 2:
+            return None
+        payload = CondensedNodePayload(
+            source_nodes=source_nodes,
+            interface_contract={
+                "inputs": [],
+                "outputs": [],
+                "modified_artifacts": sorted({
+                    item
+                    for node_id in source_nodes
+                    for item in self.graph.nodes[node_id].get("payload", {}).get("valid_while", [])
+                }),
+                "contracts": ["stable belief frontier"],
+            },
+            summary_belief=f"Condensed {len(source_nodes)} stable belief nodes.",
+            survival_evidence=[
+                node_id for node_id in source_nodes
+                if self.graph.nodes[node_id].get("status") == "survived"
+            ],
+            risk_summary={"condensed_node_count": len(source_nodes)},
+        )
+        self._add_node(payload.condensed_id, "condensed_survivor", "condensed", payload.model_dump(mode="json"))
+        for node_id in source_nodes:
+            self.add_edge(payload.condensed_id, node_id, "condensed_from")
+        for node_id in source_nodes:
+            if node_id in self.graph:
+                self.graph.remove_node(node_id)
+        self.version += 1
+        return payload
 
     def add_edge(self, src: str, dst: str, edge_type: EdgeType, payload: dict[str, Any] | None = None) -> str:
         edge_id = new_id("e")

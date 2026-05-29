@@ -64,6 +64,22 @@ def compute_single_run_metrics(run_dir: Path) -> dict[str, Any]:
         "model_cost_usd": stored.get("model_cost_usd", 0.0),
         "patch_size_bytes": len(patch_text.encode("utf-8")),
         "had_first_failure": stored.get("had_first_failure", False),
+        "interventional_feedback_shift": stored.get("interventional_feedback_shift", 0.0),
+        "feedback_tvd": stored.get("feedback_tvd", 0.0),
+        "improve_score": stored.get("improve_score", 0.0),
+        "attribution_top1_hit": stored.get("attribution_top1_hit"),
+        "precision_at_1": stored.get("precision_at_1"),
+        "recall_at_1": stored.get("recall_at_1"),
+        "mean_faulty_rank": stored.get("mean_faulty_rank"),
+        "valid_revision_rate": stored.get("valid_revision_rate", 0.0),
+        "fidelity_pass_rate": stored.get("fidelity_pass_rate", 0.0),
+        "improve_positive_rate": stored.get("improve_positive_rate", 0.0),
+        "unsafe_revision_rate": stored.get("unsafe_revision_rate", 0.0),
+        "fig_overhead_ratio": stored.get("fig_overhead_ratio", 0.0),
+        "active_node_count": stored.get("active_node_count", 0),
+        "frontier_size": stored.get("frontier_size", 0),
+        "graph_query_latency": stored.get("graph_query_latency", 0.0),
+        "condensed_nodes": stored.get("condensed_nodes", 0),
     }
 
     # Derive patch complexity from diff hunks.
@@ -184,6 +200,22 @@ def compute_metrics(results: list[TaskResult]) -> dict[str, float]:
         if r.metrics.get("entropy_reduction") is not None
     ]
     mean_entropy_reduction = sum(entropy_vals) / len(entropy_vals) if entropy_vals else 0.0
+    ifs_vals = [r.metrics.get("interventional_feedback_shift", 0.0) for r in results]
+    tvd_vals = [r.metrics.get("feedback_tvd", 0.0) for r in results]
+    condensed_vals = [r.metrics.get("condensed_nodes", 0) for r in results]
+    improve_vals = [r.metrics.get("improve_score", 0.0) for r in results]
+    top1_vals = [r.metrics.get("attribution_top1_hit") for r in results if r.metrics.get("attribution_top1_hit") is not None]
+    p1_vals = [r.metrics.get("precision_at_1") for r in results if r.metrics.get("precision_at_1") is not None]
+    r1_vals = [r.metrics.get("recall_at_1") for r in results if r.metrics.get("recall_at_1") is not None]
+    rank_vals = [r.metrics.get("mean_faulty_rank") for r in results if r.metrics.get("mean_faulty_rank") is not None]
+    revision_vals = [r.metrics.get("valid_revision_rate", 0.0) for r in results]
+    fidelity_vals = [r.metrics.get("fidelity_pass_rate", 0.0) for r in results]
+    improve_positive_vals = [r.metrics.get("improve_positive_rate", 0.0) for r in results]
+    unsafe_revision_vals = [r.metrics.get("unsafe_revision_rate", 0.0) for r in results]
+    fig_overhead_vals = [r.metrics.get("fig_overhead_ratio", 0.0) for r in results]
+    active_node_vals = [r.metrics.get("active_node_count", 0) for r in results]
+    frontier_vals = [r.metrics.get("frontier_size", 0) for r in results]
+    graph_latency_vals = [r.metrics.get("graph_query_latency", 0.0) for r in results]
 
     # Omitted belief precision/recall (if data available)
     omitted_prec = [
@@ -225,6 +257,22 @@ def compute_metrics(results: list[TaskResult]) -> dict[str, float]:
         "valid_probe_rate_mean": mean_valid_probe_rate,
         "noisy_probe_rate_mean": mean_noisy_probe_rate,
         "entropy_reduction_mean": mean_entropy_reduction,
+        "interventional_feedback_shift_mean": sum(ifs_vals) / total,
+        "feedback_tvd_mean": sum(tvd_vals) / total,
+        "improve_score_mean": sum(improve_vals) / total,
+        "attribution_top1_hit": sum(top1_vals) / len(top1_vals) if top1_vals else None,
+        "precision_at_1": sum(p1_vals) / len(p1_vals) if p1_vals else None,
+        "recall_at_1": sum(r1_vals) / len(r1_vals) if r1_vals else None,
+        "mean_faulty_rank": sum(rank_vals) / len(rank_vals) if rank_vals else None,
+        "valid_revision_rate_mean": sum(revision_vals) / total,
+        "fidelity_pass_rate_mean": sum(fidelity_vals) / total,
+        "improve_positive_rate_mean": sum(improve_positive_vals) / total,
+        "unsafe_revision_rate_mean": sum(unsafe_revision_vals) / total,
+        "fig_overhead_ratio_mean": sum(fig_overhead_vals) / total,
+        "active_node_count_mean": sum(active_node_vals) / total,
+        "frontier_size_mean": sum(frontier_vals) / total,
+        "graph_query_latency_mean": sum(graph_latency_vals) / total,
+        "condensed_nodes_mean": sum(condensed_vals) / total,
         "omitted_belief_precision": mean_omitted_precision,
         "omitted_belief_recall": mean_omitted_recall,
         "cascade_failure_rate_mean": mean_cascade,
@@ -280,6 +328,22 @@ def summarize_results(results: list[TaskResult]) -> list[dict]:
                 "model_cost_usd": result.metrics.get("model_cost_usd", 0.0),
                 "iterations": result.metrics.get("iterations", 0),
                 "had_first_failure": result.metrics.get("had_first_failure", False),
+                "interventional_feedback_shift": result.metrics.get("interventional_feedback_shift", 0.0),
+                "feedback_tvd": result.metrics.get("feedback_tvd", 0.0),
+                "improve_score": result.metrics.get("improve_score", 0.0),
+                "attribution_top1_hit": result.metrics.get("attribution_top1_hit"),
+                "precision_at_1": result.metrics.get("precision_at_1"),
+                "recall_at_1": result.metrics.get("recall_at_1"),
+                "mean_faulty_rank": result.metrics.get("mean_faulty_rank"),
+                "valid_revision_rate": result.metrics.get("valid_revision_rate", 0.0),
+                "fidelity_pass_rate": result.metrics.get("fidelity_pass_rate", 0.0),
+                "improve_positive_rate": result.metrics.get("improve_positive_rate", 0.0),
+                "unsafe_revision_rate": result.metrics.get("unsafe_revision_rate", 0.0),
+                "fig_overhead_ratio": result.metrics.get("fig_overhead_ratio", 0.0),
+                "active_node_count": result.metrics.get("active_node_count", 0),
+                "frontier_size": result.metrics.get("frontier_size", 0),
+                "graph_query_latency": result.metrics.get("graph_query_latency", 0.0),
+                "condensed_nodes": result.metrics.get("condensed_nodes", 0),
             }
         )
     return rows
@@ -444,6 +508,22 @@ def _empty_aggregate_metrics() -> dict[str, float]:
         "valid_probe_rate_mean": 0.0,
         "noisy_probe_rate_mean": 0.0,
         "entropy_reduction_mean": 0.0,
+        "interventional_feedback_shift_mean": 0.0,
+        "feedback_tvd_mean": 0.0,
+        "improve_score_mean": 0.0,
+        "attribution_top1_hit": None,
+        "precision_at_1": None,
+        "recall_at_1": None,
+        "mean_faulty_rank": None,
+        "valid_revision_rate_mean": 0.0,
+        "fidelity_pass_rate_mean": 0.0,
+        "improve_positive_rate_mean": 0.0,
+        "unsafe_revision_rate_mean": 0.0,
+        "fig_overhead_ratio_mean": 0.0,
+        "active_node_count_mean": 0.0,
+        "frontier_size_mean": 0.0,
+        "graph_query_latency_mean": 0.0,
+        "condensed_nodes_mean": 0.0,
         "omitted_belief_precision": None,
         "omitted_belief_recall": None,
         "cascade_failure_rate_mean": 0.0,

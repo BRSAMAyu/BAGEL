@@ -61,8 +61,15 @@ class EventType(StrEnum):
     ModelCallRetried = "ModelCallRetried"
     IterationStarted = "IterationStarted"
     IterationEnded = "IterationEnded"
-    BeliefStaledByStructureConstraint = "BeliefStaledByStructureConstraint"
+    CausalBridgeCreated = "CausalBridgeCreated"
+    CondensedSubgraphCreated = "CondensedSubgraphCreated"
+    FeedbackShiftEstimated = "FeedbackShiftEstimated"
+    ProbeFamilyUndecidable = "ProbeFamilyUndecidable"
     GracefulShutdownTriggered = "GracefulShutdownTriggered"
+    BeliefStaledByStructureConstraint = "BeliefStaledByStructureConstraint"
+    ProxyInterventionRecorded = "ProxyInterventionRecorded"
+    EnvironmentWatchdogTriggered = "EnvironmentWatchdogTriggered"
+    LazyEvaluationTierSelected = "LazyEvaluationTierSelected"
 
 
 def new_id(prefix: str) -> str:

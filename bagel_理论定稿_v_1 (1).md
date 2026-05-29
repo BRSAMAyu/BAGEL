@@ -1,61 +1,91 @@
-# BAGEL 理论定稿 v1.1
+# BAGEL 理论定稿 v1.2
 
 **项目代号**：BAGEL — *Belief Attribution Graphs for Executable-feedback Learning*  
 **副标题**：From Failure to Falsifiable Belief Revision  
-**定位**：面向长程 Agent 的可证伪信念归因运行时理论  
-**当前状态**：理论定稿 v1.1，用于后续 BAGEL-Coder / BAGEL-GUI / 原神 Agent / 深度学习框架自动修复等方向的统一理论指导。
+**定位**：面向长程 Agent 的可证伪信念归因与自修复运行时理论  
+**当前状态**：理论定稿 v1.2，用于 BAGEL-Coder / BAGEL-GUI / 深度学习框架自动修复 / 长程 Agent Runtime 的统一理论指导。
 
 ---
 
-## 0. v1.1 更新摘要
+## 0. v1.2 更新摘要
 
-本版在 v1 基础上补齐以下关键理论修正：
+v1.2 保留 v1.1 的核心理论框架，并补齐长程运行、统计估计、神经符号边界和图规模控制方面的关键缺口。
 
-1. **Feedback Coupling 时序悖论**：将 Belief 生命周期拆分为 `Nominal Belief` 与 `Attributed Belief`，把 feedback coupling 从前向入图条件降级为后验质量验证条件。
-2. **Evidence Matrix 消极稀释问题**：替换线性求和公式，引入非对称因果激活，避免大量无关通过信号淹没一个核心矛盾信号。
-3. **多 Auditor 数字妥协问题**：加入冲突系数与 Tie-Breaker Popper Probe，禁止在强分歧时简单平均模型意见。
-4. **反事实干预 OOD 退化问题**：加入 Counterfactual Priming，确保对 Belief 的 do-干预不会把模型推入上下文分布外崩溃。
-5. **CascadeRisk 黑盒问题**：给出可计算近似公式。
-6. **Belief Identity Bootstrap 问题**：明确定义 pre-commit 阶段 provisional identity 与 action materialization 后 confirmed identity。
-7. **Best-of-N 理论优势边界**：给出基于 \(T\)、\(T_{err}\)、\(T_{prefix}\)、attribution overhead 的有界分析。
+本版主要改动：
+
+1. **Feedback Coupling 估计器修正**  
+   将互信息公式降级为理想目标，运行时改用有限样本可计算的 **Interventional Feedback Shift, IFS**，避免在单轨迹场景中伪估计互信息。
+
+2. **ExtractNecessity 神经符号化**  
+   将 `ExtractNecessity` 从伪符号 Oracle 改为两阶段神经符号算子：确定性结构不变量提取 + 受约束 verbalization。
+
+3. **Delayed Feedback Attribution**  
+   新增延迟反馈归因机制，用 Causal Bridge Node 处理潜伏期 Bug、隐性 regression、配置污染、并发/性能类延迟失败。
+
+4. **Non-Decidable Probe Degradation**  
+   新增不可裁决探针退化策略，避免 Tie-Breaker Probe 在 `NaN / timeout / insufficient_signal` 中无限循环。
+
+5. **Topological Condensation Invariant**  
+   新增拓扑浓缩不变量，控制长程 FIG 的 active graph 规模，同时保留不可变事件流中的完整历史。
+
+6. **CascadeRisk 完整化**  
+   补全 \(c(a_j,b_i)\) 下游耦合分数定义，使 CascadeRisk 真正可计算。
+
+7. **valid_while_structured 定义**  
+   明确自然语言有效条件与运行时可检测结构条件的区别。
+
+8. **Auditor 权重冷启动**  
+   新增 uniform prior 与 Beta-Bernoulli 可信度更新，解决异构审计初期无历史数据问题。
+
+9. **非对称 Evidence 激活边界修正**  
+   将 \(R_i/S_i\) 调节项改为有界饱和函数，避免 hub belief 相关证据过多导致分数爆炸。
+
+10. **Snapshot Isolation 与 Lazy Revision 协调**  
+    新增 attribution phase 与 execution phase 状态机，明确 JIT regeneration 不发生在冻结归因周期内部。
+
+11. **贡献边界收敛**  
+    将论文贡献压缩为三项：问题定义、FIG + 双账本表示、证据媒介恢复运行时；其余机制作为系统组件。
 
 ---
 
-## 1. 最终裁定
+## 1. 最终理论裁定
 
-BAGEL 的最终理论共识是：
+BAGEL 的核心命题是：
 
-> **长程 Agent 的失败恢复不是盲目重试，而是在有限预算下，用外部可执行反馈、异构审计和伪证探针，将失败归因到最值得修正的可干预信念单元，并通过安全修正恢复任务轨迹。**
+> **长程 Agent 的失败恢复，不应该被建模为盲目重试，而应被建模为：在外部可执行反馈媒介下，对可证伪信念进行信用分配、证据裁决与安全修正。**
 
-最压缩的科学命题是：
+最压缩的英文表达：
 
-> **Credit assignment over falsifiable beliefs is the missing primitive for self-correcting long-horizon agents.**  
-> 对可证伪信念进行信用分配，是自修复长程 Agent 缺失的基础原语。
+> **Credit assignment over falsifiable beliefs is the missing primitive for self-correcting long-horizon agents.**
 
-BAGEL 不声称模型真正“知道自己在想什么”。它采取操作主义立场：
+中文表达：
 
-> **Belief 不是模型内心真实状态，而是上下文中可行动、可证伪、可干预，并且能够在后验审计中与外部反馈建立经验耦合的行为控制变量。**
+> **对可证伪信念进行信用分配，是自修复长程 Agent 缺失的基础原语。**
 
-这使 BAGEL 避免落入“LLM 自省是否可靠”的认识论陷阱。我们研究的不是模型主观意识，而是：
+BAGEL 的操作主义立场是：
 
-> 修改某个结构化信念单元，是否能可测地改变后续动作与环境反馈分布。
+> **Belief 不是模型内心真实状态，而是上下文中可行动、可证伪、可干预，并且在后验审计中能与外部反馈变化建立经验关系的行为控制变量。**
+
+BAGEL 不研究模型“是否真的相信某句话”。BAGEL 研究的是：
+
+> 修改某个结构化信念单元，是否能改变后续动作、探针选择、修正路径和外部反馈结果。
 
 ---
 
 ## 2. BAGEL 解决的根问题
 
-现有长程 Agent 在软件开发、GUI 操作、游戏控制、长期规划中普遍存在以下模式：
+当前 Coding Agent、多 Agent 软件开发系统、GUI Agent、游戏 Agent 和长期任务规划 Agent 都面临相似失败模式：
 
-1. Agent 在早期形成某个隐式假设；
-2. 后续大量动作都建立在这个假设之上；
-3. 最终失败反馈往往很稀疏、延迟、离散；
-4. Agent 无法判断失败是由哪一个中间假设造成；
-5. 系统只能全局重试、语言反思、多 Agent 辩论或扩大采样；
-6. 这些方式经常导致 token 浪费、上下文污染、重复犯错和错误传播。
+1. Agent 在早期形成某个显式或隐式假设；
+2. 后续大量 action 都建立在该假设上；
+3. 最终失败反馈通常稀疏、延迟、离散；
+4. 系统无法判断是哪一个中间假设导致失败；
+5. 只能全局重试、自然语言反思、多 Agent 辩论或扩大采样；
+6. 这些方式容易导致 token 浪费、上下文污染、重复犯错和错误传播。
 
-因此，BAGEL 重新定义长程 Agent 失败恢复问题：
+BAGEL 重新定义问题：
 
-> **给定一条长程 Agent 执行轨迹和外部失败反馈，如何在有限预算下定位、证伪并修正最可能导致失败的可干预信念集合，使最终交付成功率最大化？**
+> **给定长程 Agent 执行轨迹与外部失败反馈，如何在有限预算下定位、证伪并修正最值得干预的信念集合，使最终交付成功率最大化？**
 
 这不是普通 retry 问题，而是：
 
@@ -65,60 +95,62 @@ BAGEL 不声称模型真正“知道自己在想什么”。它采取操作主�
 
 ## 3. 非目标与边界声明
 
-为了避免理论过度宣称，BAGEL 明确不主张以下内容：
+为避免过度宣称，BAGEL 明确不主张：
 
-1. **不主张 LLM verbalized belief 等于模型内部真实计算状态。**  
-   我们只把 belief 视为可干预的运行时控制变量。
+1. **不主张 verbalized belief 等于模型内部真实表征。**  
+   BAGEL 只把 belief 视为可干预运行时变量。
 
-2. **不主张 BAGEL 能精确识别唯一真实原因。**  
-   失败可能由多个信念组合导致，因此 BAGEL 输出的是高价值候选修正集合，而不是哲学意义上的唯一真因。
+2. **不主张能精确识别唯一真实原因。**  
+   长程失败可能由多个信念集合共同导致，BAGEL 输出高价值候选修正集合。
 
 3. **不主张多模型天然偏差正交。**  
-   不同厂商模型只是潜在异构性来源，是否有价值必须通过任务上的归因分歧、探针裁决率和历史可信度经验测量。
+   异构模型只是潜在偏差隔离来源，是否有效必须由 probe、历史可信度和外部反馈验证。
 
 4. **不主张 BAGEL 在所有任务上优于 Best-of-N。**  
-   BAGEL 的效率优势只在特定条件下成立：持久性信念错误、长程累积结构、局部可修正性和反馈可裁决性。
+   BAGEL 主要适用于持久性信念错误、长程累积结构、局部可修正和反馈可裁决任务。
 
 5. **不主张每次修正都会单调提升成功率。**  
-   信念修正可能破坏偶然正确的下游动作，因此必须引入 Safe Revision 和 cascade risk。
+   信念修正可能破坏偶然正确的下游 action，因此必须引入 Safe Revision 和 CascadeRisk。
 
-6. **不把 Amortized Failure Memory 作为第一篇论文必须完全兑现的核心贡献。**  
-   它是 BAGEL 的长期系统扩展方向和第二阶段研究目标；第一阶段核心贡献集中在 FIG、异构审计、证据裁决和安全修正。
+6. **不把长期记忆作为第一篇论文核心承诺。**  
+   Amortized Failure Memory 是扩展方向；第一阶段聚焦 FIG、双账本、证据裁决、探针归因和安全修正。
+
+7. **不把 Popperian 作为完整哲学承诺。**  
+   BAGEL 借用 Popperian 表示“优先构造反例实验”的工程原则，不声称完整复刻波普尔科学划界理论。
 
 ---
 
 ## 4. 核心对象：FIG — Falsifiable Intervention Graph
 
-BAGEL 的中心数据结构不是普通聊天记录，不是普通 CoT，也不是传统知识图谱，而是：
+BAGEL 的核心数据结构是：
 
 > **FIG：Falsifiable Intervention Graph，可证伪干预图。**
 
-形式化定义：
+形式化：
 
 \[
-\mathcal{G} = (\mathcal{B}, \mathcal{A}, \mathcal{Y}, \mathcal{H}, \mathcal{E})
+\mathcal{G}=(\mathcal{B},\mathcal{A},\mathcal{Y},\mathcal{H},\mathcal{C},\mathcal{E})
 \]
 
 其中：
 
 - \(\mathcal{B}\)：Belief Nodes，可证伪信念节点；
-- \(\mathcal{A}\)：Action Nodes，执行动作节点；
-- \(\mathcal{Y}\)：Feedback Nodes，外部反馈节点；
+- \(\mathcal{A}\)：Action Nodes，外部动作节点；
+- \(\mathcal{Y}\)：Feedback Nodes，环境反馈节点；
 - \(\mathcal{H}\)：Probe Nodes，归因探针节点；
-- \(\mathcal{E}\)：Typed Edges，带类型依赖边。
+- \(\mathcal{C}\)：Causal Bridge / Condensed Nodes，用于延迟反馈桥接和子图浓缩；
+- \(\mathcal{E}\)：Typed Edges，带类型边。
 
-### 4.1 节点类型
-
-#### 4.1.1 Belief Node
+### 4.1 Belief Node
 
 Belief Node 是 BAGEL 的核心中间变量。
 
-一个合法 Belief Node 在前向阶段必须至少包含：
+一个 Belief Node 至少包含：
 
 ```json
 {
   "belief_id": "b_017",
-  "lifecycle_state": "nominal | attributed | noise_disturbance | retired | stale | survived",
+  "lifecycle_state": "nominal | attributed | noise_disturbance | retired | stale | survived | challenged",
   "identity": {
     "target_object": "broadcast_shape behavior",
     "causal_role": "bug_localization_hypothesis",
@@ -138,9 +170,44 @@ Belief Node 是 BAGEL 的核心中间变量。
 }
 ```
 
-#### 4.1.2 Action Node
+### 4.2 valid_while 与 valid_while_structured
 
-Action Node 表示一次具体外部干预：修改代码、运行测试、执行 shell command、点击 GUI、移动游戏角色等。
+`valid_while` 是人类可读有效条件；`valid_while_structured` 是 Runtime 可检测有效条件。
+
+结构格式：
+
+```json
+{
+  "kind": "file_hash_unchanged | ast_symbol_unchanged | function_signature_unchanged | dependency_version_unchanged | test_contract_unchanged | artifact_contract_unchanged",
+  "target": "path_or_symbol_or_artifact_id",
+  "expected": "hash_or_signature_or_version",
+  "on_violation": "mark_stale | require_reaudit | retire"
+}
+```
+
+示例：
+
+```json
+{
+  "kind": "function_signature_unchanged",
+  "target": "src/ops.py::broadcast",
+  "expected": "broadcast(a: Tensor, b: Tensor) -> Tensor",
+  "on_violation": "mark_stale"
+}
+```
+
+原则：
+
+```text
+valid_while: report and human interpretation
+valid_while_structured: runtime staleness detection
+```
+
+若结构化条件失效，该 Belief 必须进入 `stale`、`challenged` 或 `retired` 状态。
+
+### 4.3 Action Node
+
+Action Node 表示外部干预：代码修改、测试运行、命令执行、GUI 操作、游戏动作等。
 
 ```json
 {
@@ -154,25 +221,25 @@ Action Node 表示一次具体外部干预：修改代码、运行测试、执�
 }
 ```
 
-#### 4.1.3 Feedback Node
+### 4.4 Feedback Node
 
-Feedback Node 是环境返回的客观事实。它不能混入 LLM 解释。
+Feedback Node 是环境返回的客观事实，不包含 LLM 解释。
 
 ```json
 {
   "feedback_id": "y_009",
-  "source": "pytest | compiler | static_analyzer | coverage | gui_detector | game_state",
+  "source": "pytest | compiler | static_analyzer | coverage | gui_detector | game_state | performance_monitor",
   "raw_output_ref": "logs/pytest_y009.txt",
   "result": "failed",
-  "signal_quality": "valid_signal | noisy_signal | environment_error | insufficient_signal",
+  "signal_quality": "valid_signal | noisy_signal | environment_error | insufficient_signal | timeout | flaky_signal",
   "observed_failure": "empty tensor case still fails",
   "timestamp": "..."
 }
 ```
 
-#### 4.1.4 Probe Node
+### 4.5 Probe Node
 
-Probe Node 是专门用于证伪或区分候选 Belief 的外部实验。
+Probe Node 是用于证伪或区分候选 Belief 的外部实验。
 
 ```json
 {
@@ -181,14 +248,29 @@ Probe Node 是专门用于证伪或区分候选 Belief 的外部实验。
   "target_invariant": "shape_broadcasting",
   "mutation_operator": "inject_empty_dimension",
   "expected_discrimination": "Distinguish shape-localization error from patch implementation error.",
-  "sanity_status": "valid | rejected | unsafe | noisy_risk",
+  "sanity_status": "valid | rejected | unsafe | noisy_risk | non_decidable",
   "execution_result": "..."
 }
 ```
 
-### 4.2 边类型
+### 4.6 Causal Bridge Node
 
-FIG 中的边必须显式带类型：
+Causal Bridge Node 用于处理延迟反馈、跨时间线归因和长程状态污染。
+
+```json
+{
+  "bridge_id": "cb_003",
+  "from_feedback": "y_040",
+  "to_belief": "b_005",
+  "bridge_type": "artifact_continuity | contract_continuity | state_continuity | regression_link | performance_link",
+  "evidence": ["same_config_key", "same_modified_function", "regression_test_hits_patch"],
+  "weight": 0.6
+}
+```
+
+### 4.7 边类型
+
+FIG 中边必须显式带类型：
 
 ```text
 depends_on        belief -> belief
@@ -199,6 +281,7 @@ falsifies         probe_result -> belief
 invalidates       action -> belief
 revises           belief_version -> belief_version
 stales            action/feedback -> belief
+bridges           feedback -> belief
 condensed_from    condensed_node -> subgraph
 amortizes_to      failure_case -> failure_mode_memory
 ```
@@ -209,119 +292,137 @@ amortizes_to      failure_case -> failure_mode_memory
 
 ### 5.1 操作主义定义
 
-BAGEL 中的 Belief 不是任意自然语言想法。它必须是：
+BAGEL 中的 Belief 是：
 
-> **一个可行动、可证伪、可干预，并且在后验审计中可与外部反馈变化建立经验耦合的结构化假设。**
+> **一个可行动、可证伪、可干预，并且在后验审计中可与外部反馈变化建立经验关系的结构化假设。**
 
-为了避免 Feedback Coupling 的时序悖论，BAGEL 将 Belief 生命周期拆分为两个阶段：
+BAGEL 区分两阶段：
 
 ```text
 Nominal Belief:
   前向注册期。
-  只要求满足 action-relevance、falsifiability、intervenability-by-design。
+  满足 action-relevance、falsifiability、intervenability-by-design。
 
 Attributed Belief:
   反向审计期。
-  在 failure / probe / revision 后，确认该 belief 的干预与外部 feedback 变化存在经验耦合。
+  经过 failure / probe / revision 后，确认该 belief 的干预与外部 feedback 变化存在经验关系。
 ```
 
-### 5.2 前向注册条件：Nominal Belief
+### 5.2 Nominal Belief：前向注册条件
 
-运行时在 Action 之前无法观测 \(\Delta Y\)，因此不能用 feedback coupling 作为入图条件。
+运行时在 Action 前无法观测反馈变化，因此不能用 feedback coupling 作为入图条件。
 
-一个 Nominal Belief 只需要满足：
+Nominal Belief 只要求：
 
-1. Action relevance：
+1. **Action relevance**
 
 \[
 \exists a_j \in \mathcal{A}, \quad b_i \rightarrow a_j
 \]
 
-即它支持至少一个动作，或明确声明将支持某一动作意图。
-
-2. Falsifiability：
+2. **Falsifiability**
 
 \[
 \exists h_k \in \mathcal{H}, \quad h_k \text{ can challenge } b_i
 \]
 
-即存在可构造的证伪探针或反馈条件。
+3. **Intervenability-by-design**
 
-3. Intervenability-by-design：
+修改该 claim 理论上会改变 action、probe 或 revision 的构成方式。
 
-修改该 claim 理论上会改变 Action 的构造方式，例如 patch target、test strategy、probe choice、GUI operation plan。
+### 5.3 Attributed Belief：后验反馈关系
 
-在前向阶段，Runtime 只校验这些结构条件。
-
-### 5.3 反向确认条件：Attributed Belief
-
-当发生 failure、probe 或 revision 后，系统才评估后验反馈耦合：
+v1.1 使用互信息作为理想表达：
 
 \[
 I(\Delta P(A); \Delta Y \mid do(b_i \rightarrow b_i')) > \epsilon_Y
 \]
 
-这里的作用不是“决定是否入图”，而是：
+v1.2 修正为：
 
-1. 评估 attribution quality；
-2. 判断该 Belief 是否从 Nominal 晋升为 Attributed；
-3. 更新该 belief type 的历史先验；
-4. 判断某些节点是否应标记为 `noise_disturbance`。
+> **互信息是理想目标，不作为运行时直接估计器。**
 
-因此：
+原因：真实长程任务通常只有单条失败轨迹和少量 probe，无法可靠估计互信息分布。
+
+运行时采用有限样本代理：**Interventional Feedback Shift, IFS**。
+
+定义失败反馈集合 \(\mathcal{F}\)，则：
+
+\[
+IFS(b_i)=\left|\hat{P}(Y \in \mathcal{F} \mid do(b_i'))-\hat{P}(Y \in \mathcal{F} \mid do(b_i))\right|
+\]
+
+其中 \(\hat{P}\) 来自有限 probe、regression check 或少量 rollout。
+
+若只有单次 probe，则退化为：
+
+\[
+IFS(b_i)=\mathbb{I}[Y_{do(b_i')} \neq Y_{do(b_i)}] \cdot q(Y)
+\]
+
+其中 \(q(Y)\) 是 signal quality 权重。
+
+也可以用总变差距离的离散形式：
+
+\[
+TVD_i = \frac{1}{2}\sum_y \left|\hat{P}(y \mid do(b_i'))-\hat{P}(y \mid do(b_i))\right|
+\]
+
+Attributed Belief 判定：
+
+\[
+Attributed(b_i)=\mathbb{I}[IFS(b_i)>\epsilon_{shift}]
+\]
+
+或在多反馈类别下：
+
+\[
+Attributed(b_i)=\mathbb{I}[TVD_i>\epsilon_{tvd}]
+\]
+
+### 5.4 解释
 
 ```text
 前向：Nominal Belief 可以入图并驱动动作。
-后向：只有通过反馈耦合检验的 Belief 才能被视为高质量 Attributed Belief。
+后向：只有被反馈 shift 支持的 Belief 才晋升为 Attributed。
 未通过者：标记为 noise_disturbance，不进入长期 failure memory。
 ```
 
-### 5.4 为什么需要该双时序设计
+这解决了两个问题：
 
-否则系统会陷入时序逆反悖论：在 Action 和 Feedback 尚未发生时，无法计算互信息；但如果不做前向注册，又无法建立可审计轨迹。
-
-BAGEL 的回答是：
-
-> **前向允许结构合格的名义信念进入 FIG；后向用外部反馈过滤其因果质量。**
+1. 前向无法计算 feedback coupling 的时序悖论；
+2. 单轨迹下互信息不可估的统计悖论。
 
 ---
 
-## 6. Belief Identity：信念同一性与版本图
+## 6. Belief Identity：同一性与版本图
 
-Belief 的同一性不由文本内容决定，而由它在因果图中的角色决定。
-
-定义：
+Belief 的同一性不由文本完全决定，而由因果角色决定。
 
 \[
-Identity(b_i) = \langle target\_object, causal\_role, supported\_action\_fingerprint \rangle
+Identity(b_i)=\langle target\_object, causal\_role, supported\_action\_fingerprint \rangle
 \]
 
 其中：
 
-- `target_object`：指向的外部对象或事实，例如函数、模块、API contract、GUI object；
-- `causal_role`：它在任务中的因果角色，例如 bug localization、environment assumption、shape invariant、visual affordance；
-- `supported_action_fingerprint`：它支持的动作作用范围。
+- `target_object`：外部对象或事实；
+- `causal_role`：任务中的因果角色；
+- `supported_action_fingerprint`：支持的 action 作用范围。
 
-### 6.1 Belief Identity Bootstrap
+### 6.1 两阶段 Bootstrap
 
-由于 Belief 必须在 Action 前提交，pre-commit 时尚无真实 AST/dataflow 指纹。因此 identity 必须采用两阶段机制。
+Belief 必须在 Action 前提交，因此 pre-commit 时没有真实 AST/dataflow 指纹。
 
-#### Phase 1：Pre-commit provisional identity
+#### Phase 1：Provisional Identity
 
 ```text
 supported_action_fingerprint = intent_description
 fingerprint_status = provisional
 ```
 
-示例：
+#### Phase 2：Confirmed Identity
 
-```text
-will patch the broadcasting branch in torch/functional.py
-```
-
-#### Phase 2：Action materialization confirmed identity
-
-Action 生成后，Runtime 提取真实指纹：
+Action materialization 后提取：
 
 - AST 签名；
 - 函数边界；
@@ -330,73 +431,77 @@ Action 生成后，Runtime 提取真实指纹：
 - 数据流近似；
 - 输入输出 contract。
 
-然后回填：
+更新为：
 
 ```text
-supported_action_fingerprint = confirmed_symbolic_or_ast_fingerprint
 fingerprint_status = confirmed
 ```
 
-若实际 Action 与 intent 差异过大，触发：
+若 actual action 与 intent 差异过大：
 
 ```text
 identity_mismatch_alert
 ```
 
-此时该 Belief 不能直接用于高置信归因，必须进入 Auditor 审查。
+此时该 Belief 不能直接用于高置信归因，必须进入审计。
 
 ### 6.2 Version DAG
 
-如果修正前后仍保持同一 Identity，则记为同一个 Belief 的新版本：
+若修正前后仍保持同一 Identity，则记为同一个 Belief 的新版本：
 
 \[
 b_i^{(t)} \xrightarrow{revises} b_i^{(t+1)}
 \]
 
-如果三元组不再保持连续，则旧 Belief retire，新建 Belief。
-
-每个 Belief 维护版本图：
-
-```text
-b_017:v1 -> b_017:v2 -> b_017:v3
-```
-
-记录：
-
-- 被什么反馈挑战；
-- 被什么 probe 证伪；
-- 为什么 revision；
-- revision 后支持了哪些新 action；
-- 旧版本是否 retired 或 stale。
+若 Identity 断裂，则旧 Belief retire，新建 Belief。
 
 ---
 
-## 7. Faulty Belief 与目标函数
+## 7. Counterfactual Intervention 与 Priming
 
-BAGEL 不假设失败只由单个 Belief 导致。失败可能来自一个集合。
+对 Belief 的 do-干预可能造成上下文分布外退化。裸 JSON 替换可能导致模型语境断层、代码风格崩塌或无关漂移。
 
-定义候选信念集合：
+因此，BAGEL 在 Model Gateway 层使用 **Counterfactual Priming**：
+
+> 当 Runtime 执行 \(do(b_i \leftarrow b_i')\) 时，不直接发送裸替换 JSON，而是使用标准少样本引导模板，明确当前正在执行假设对照变异，并要求模型保持上游拓扑、代码结构和无关假设连续。
+
+示例约束：
+
+```text
+You are revising only hypothesis b_i.
+Keep all unrelated upstream assumptions unchanged.
+Regenerate only actions whose support depends on b_i.
+Preserve code style, API contract, and unaffected tests.
+```
+
+这将反事实干预从粗暴 token 替换转化为局部语义平移。
+
+---
+
+## 8. Faulty Belief 与优化目标
+
+BAGEL 不假设失败只由单个 Belief 导致。
+
+候选集合：
 
 \[
 S \subseteq \mathcal{B}
 \]
 
-若修正 \(S\) 后预期成功率提升，则 \(S\) 是候选 faulty belief set。
-
-BAGEL 的优化目标不是“找到唯一真凶”，而是：
+目标：
 
 \[
-S^* = \arg\max_{S \subseteq \mathcal{B}} \left[ \mathbb{E}[\Delta Success(S)] - \lambda_1 Cost(S) - \lambda_2 Risk(S) - \lambda_3 Impact(S) \right]
+S^*=\arg\max_{S\subseteq\mathcal{B}} \left[\mathbb{E}[\Delta Success(S)]-\lambda_1 Cost(S)-\lambda_2 Risk(S)-\lambda_3 Impact(S)\right]
 \]
 
 其中：
 
-- \(\Delta Success(S)\)：修正该集合带来的预期成功率提升；
-- \(Cost(S)\)：probe、LLM 调用、代码重写、测试执行成本；
+- \(\Delta Success(S)\)：修正该集合的预期成功率提升；
+- \(Cost(S)\)：LLM、probe、测试、重写成本；
 - \(Risk(S)\)：级联破坏风险；
-- \(Impact(S)\)：拓扑影响范围，即受影响的下游节点规模。
+- \(Impact(S)\)：拓扑影响范围。
 
-在工程中，我们不求全局最优，只求预算内近似：
+工程中不求全局最优，而采用预算内近似：
 
 ```text
 rank candidate beliefs
@@ -405,269 +510,419 @@ validate with probes
 apply safe or expanded revision
 ```
 
-### 7.1 Counterfactual Priming
-
-对 Belief 的 do-干预可能造成上下文分布外退化。若只是把 JSON 中的 \(b_i\) 粗暴替换为 \(b_i'\)，自回归模型可能出现语境断层、代码语法崩溃或无关漂移。
-
-因此，BAGEL 在 Model Gateway 层使用 **Counterfactual Priming**：
-
-> 当 Runtime 执行 \(do(b_i \leftarrow b_i')\) 时，Gateway 不直接发送裸 JSON，而是使用标准少样本引导模板，明确告诉模型当前正在执行假设对照变异，并要求保持上游拓扑、代码结构和动作意图连续，只局部调整受该信念影响的策略。
-
-示例约束：
-
-```text
-You are revising only the hypothesis b_i.
-Keep all unrelated upstream assumptions unchanged.
-Regenerate only actions whose support depends on b_i.
-Preserve code style, API contract, and unaffected tests.
-```
-
-这使反事实干预更接近局部语义平移，而不是 OOD prompt 震荡。
-
 ---
 
-## 8. Evidence Matrix：证据矩阵与 Arbiter 更新规则
+## 9. Evidence Matrix 与 Arbiter
 
-Evidence Matrix 必须被定义到可独立实现。
+### 9.1 最小定义
 
-### 8.1 最小定义
-
-给定候选错误信念集合 \(\mathcal{B}_c = \{b_1, \dots, b_n\}\) 和外部信号集合 \(\mathcal{S} = \{s_1, \dots, s_m\}\)，Evidence Matrix 定义为：
+候选错误信念集合：
 
 \[
-M \in \mathbb{R}^{n \times m}
+\mathcal{B}_c=\{b_1,\dots,b_n\}
 \]
 
-其中：
-
-- 行 \(i\)：候选 Belief \(b_i\)；
-- 列 \(j\)：外部信号 \(s_j\)，例如测试结果、编译错误、probe 结果、静态分析结果；
-- 元素 \(M_{ij}\)：信号 \(s_j\) 对“\(b_i\) 是 faulty belief”的支持程度。
-
-最小离散取值：
+外部信号集合：
 
 \[
-M_{ij} \in \{+1, 0, -1, NaN\}
+\mathcal{S}=\{s_1,\dots,s_m\}
+\]
+
+Evidence Matrix：
+
+\[
+M\in\mathbb{R}^{n\times m}
+\]
+
+离散取值：
+
+\[
+M_{ij}\in\{+1,0,-1,NaN\}
 \]
 
 含义：
 
 | 值 | 含义 |
 |---|---|
-| \(+1\) | 信号支持 \(b_i\) 为错误，即该信号与 \(b_i\) 的 claim 矛盾 |
-| \(-1\) | 信号反对 \(b_i\) 为错误，即该信号与 \(b_i\) 的 claim 一致或使其存活 |
-| \(0\) | 信号与 \(b_i\) 无关 |
-| \(NaN\) | 信号质量不足，不参与归因 |
+| \(+1\) | 信号支持 \(b_i\) 为 faulty，即与 claim 矛盾 |
+| \(-1\) | 信号反对 \(b_i\) 为 faulty，即使其存活 |
+| \(0\) | 信号无关 |
+| \(NaN\) | 信号不可用 |
 
-注意：无关通过测试必须记为 \(0\)，不能记为 \(-1\)。只有与 \(b_i\) 直接相关的存活信号才可记为 \(-1\)。
+关键规则：
 
-### 8.2 信号质量权重
+> 无关 passing tests 必须记为 \(0\)，不能记为 \(-1\)。
 
-每个信号 \(s_j\) 有权重 \(w_j\)：
+### 9.2 信号权重
 
 \[
-w_j = q(s_j) \cdot r(s_j) \cdot c(s_j)
+w_j=q(s_j)\cdot r(s_j)\cdot c(s_j)
 \]
 
 其中：
 
-- \(q(s_j)\)：signal quality 权重；
-- \(r(s_j)\)：信号可靠性，例如 deterministic test > flaky test；
-- \(c(s_j)\)：信号覆盖度或定位强度。
+- \(q\)：signal quality；
+- \(r\)：可靠性；
+- \(c\)：定位强度或覆盖强度。
 
-示例：
+### 9.3 Auditor 权重与冷启动
 
-| signal_quality | \(q(s_j)\) |
-|---|---:|
-| valid_signal | 1.0 |
-| noisy_signal | 0.2 |
-| environment_error | 0.0 |
-| insufficient_signal | 0.0 |
-
-### 8.3 多 Auditor 情况
-
-如果存在多个 Auditor \(M^{(k)}\)，先构成证据张量：
+多个 Auditor 输出：
 
 \[
 M^{(k)}_{ij}
 \]
 
-每个 Auditor 有历史可信度 \(\rho_k(t)\)，按任务类型动态估计：
+Auditor 权重：
 
 \[
-\bar{M}_{ij} = \sum_k \rho_k(t) M^{(k)}_{ij}
+\rho_k(t)
 \]
 
-其中 \(\rho_k(t)\) 不来自模型自报 confidence，而来自历史归因被外部反馈确认的经验准确率。
+v1.2 补充冷启动策略。
 
-### 8.4 多 Auditor 冲突与 Tie-Breaker Popper Probe
-
-当不同 Auditor 对同一 Belief 给出高权重相反判断时，不允许通过简单平均妥协。
-
-定义 Belief 级冲突系数：
+若无历史数据：
 
 \[
-Conflict(b_i) = \sum_{k<l} \rho_k \rho_l \cdot \left| score_k(b_i) - score_l(b_i) \right|
+\rho_k(0)=\frac{1}{K}
+\]
+
+更稳健地，可用 Beta-Bernoulli 可信度模型：
+
+\[
+\rho_k=\frac{\alpha_k}{\alpha_k+\beta_k}
+\]
+
+初始化：
+
+\[
+\alpha_k=1,\quad \beta_k=1
+\]
+
+更新：
+
+```text
+confirmed attribution -> alpha_k += 1
+rejected attribution  -> beta_k += 1
+```
+
+若样本数低于 \(n_{min}\)，权重需要 clip：
+
+\[
+\rho_k \in [\rho_{min},\rho_{max}]
+\]
+
+避免冷启动阶段过早信任或惩罚某个 Auditor。
+
+合并证据：
+
+\[
+\bar{M}_{ij}=\sum_k \rho_k(t)M^{(k)}_{ij}
+\]
+
+### 9.4 多 Auditor 冲突与 Tie-Breaker Probe
+
+定义冲突：
+
+\[
+Conflict(b_i)=\sum_{k<l}\rho_k\rho_l|score_k(b_i)-score_l(b_i)|
 \]
 
 若：
 
 \[
-Conflict(b_i) > \tau_{conflict}
+Conflict(b_i)>\tau_{conflict}
 \]
 
 则程序 Arbiter 必须：
 
 1. 暂停数字合流；
-2. 触发 Tie-Breaker Popper Probe；
-3. 要求 probe 直接区分冲突假设交叉点上的关键不变量；
-4. 用 probe 的外部执行结果更新矩阵。
+2. 触发 Tie-Breaker Probe；
+3. 要求该 probe 区分冲突假设中的关键不变量；
+4. 用外部执行结果更新矩阵。
 
 原则：
 
-> **模型分歧不靠语言辩论或数字平均解决，而靠可执行伪证探针裁决。**
+> **模型分歧不靠语言辩论或数字平均解决，而靠可执行探针裁决。**
 
-### 8.5 非对称因果激活：替换线性求和
+### 9.5 非对称因果激活
 
-v1 中的线性公式：
+v1 中线性求和：
 
 \[
-score(b_i) = \sum_j w_j \bar{M}_{ij}
+score(b_i)=\sum_j w_j\bar{M}_{ij}
 \]
 
-存在严重缺陷：大量无关通过信号可能淹没一个核心矛盾信号。
+会导致消极信号稀释。
 
-v1.1 改为非对称因果激活。
+v1.2 使用有界非对称激活。
 
 定义：
 
 \[
-C_i = \max_j \left( w_j \cdot \mathbb{I}[M_{ij}=+1] \right)
+C_i=\max_j(w_j\cdot \mathbb{I}[M_{ij}=+1])
 \]
 
 \[
-S_i = \sum_j w_j \cdot \mathbb{I}[M_{ij}=-1]
+S_i=\sum_j w_j\cdot \mathbb{I}[M_{ij}=-1]
 \]
 
 \[
-R_i = \sum_j w_j \cdot \mathbb{I}[M_{ij}\neq 0]
+R_i=\sum_j w_j\cdot \mathbb{I}[M_{ij}\neq 0]
 \]
 
 最终得分：
 
 \[
-score(b_i) = C_i + \alpha \cdot \frac{R_i}{\epsilon + S_i}
+score(b_i)=C_i+\alpha\cdot \min\left(1,\frac{R_i}{\epsilon+S_i}\right)
+\]
+
+或使用平滑版本：
+
+\[
+score(b_i)=C_i+\alpha\cdot \tanh\left(\frac{R_i}{\epsilon+S_i}\right)
 \]
 
 其中：
 
-- \(C_i\)：最强矛盾信号激活；
-- \(S_i\)：相关存活信号总量；
+- \(C_i\)：最强矛盾信号；
+- \(S_i\)：相关存活信号；
 - \(R_i\)：相关证据密度；
-- \(\alpha \in [0, 0.1]\)：极微弱的存活/密度调节系数；
-- \(\epsilon\)：防止除零。
-
-也可采用实现等价形式：
-
-\[
-score(b_i) = \max_j(w_j \cdot \mathbb{I}[M_{ij}=+1]) + \alpha \cdot \frac{\sum_j w_j \cdot \mathbb{I}[M_{ij}\neq 0]}{\epsilon + \sum_j w_j \cdot \mathbb{I}[M_{ij}=-1]}
-\]
+- \(\alpha\in[0,0.1]\)：有界微弱调节项。
 
 核心原则：
 
-> **一个强证伪信号应具备近似一票否决权；大量弱存活信号不能淹没核心失败。**
+> 一个强证伪信号具备近似一票激活权；大量弱存活信号不能淹没核心失败；相关证据密度只能微调，不能主导裁决。
 
-若任一 high-quality core probe 直接反驳 \(b_i\)，则 \(C_i\) 足以推动 \(score(b_i)\) 越过 \(\theta_{high}\)，触发修正或进一步 Safe Revision 检查。
-
-### 8.6 归一化与熵
-
-为便于排序，可转成归一化分布：
+### 9.6 归一化与熵
 
 \[
-p_i = \frac{\exp(score(b_i)/\tau)}{\sum_l \exp(score(b_l)/\tau)}
+p_i=\frac{\exp(score(b_i)/\tau)}{\sum_l\exp(score(b_l)/\tau)}
 \]
 
-这里 \(p_i\) 仅用于排序与熵估计，不声称是绝对校准概率。
-
-经验归因熵：
+该 \(p_i\) 只用于排序与熵估计，不声称绝对校准。
 
 \[
-H(B) = -\sum_i p_i \log p_i
+H(B)=-\sum_i p_i\log p_i
 \]
-
-决策规则：
-
-```text
-if max(conflict) > tau_conflict:
-    trigger tie-breaker probe
-elif max(score) < θ_low:
-    证据不足，触发额外审计或 probe
-elif H(B) > η:
-    归因分歧大，触发异构 Auditor 或新 probe
-elif max(score) > θ_high and SafeRevision(target):
-    执行定向修正
-else:
-    保持 challenged 状态，继续收集证据
-```
-
-### 8.7 为什么 Arbiter 不直接读自然语言
-
-语义解释由 Auditor 完成，Arbiter 只操作证据矩阵。这样避免让一个 LLM manager 作为最终裁判，降低黑箱审判风险。
 
 ---
 
-## 9. 经验熵校准：替代模型自报 confidence
+## 10. 不可裁决探针退化策略
 
-LLM 自报 `confidence: 0.68` 不具备统计可信度。
-
-BAGEL 用 empirical attribution entropy 代替模型自信度。
-
-### 9.1 单模型采样熵
-
-对同一 failure，在轻微温度扰动下采样 \(K\) 次归因：
-
-\[
-\{z_1, z_2, \dots, z_K\}
-\]
-
-统计每个候选 Belief 被选为 faulty 的频率：
-
-\[
-\hat{p}(b_i) = \frac{1}{K}\sum_{k=1}^{K} \mathbb{I}[z_k = b_i]
-\]
-
-经验熵：
-
-\[
-H_{emp}(B) = -\sum_i \hat{p}(b_i)\log \hat{p}(b_i)
-\]
-
-### 9.2 触发异构审计
-
-若满足：
-
-\[
-H_{emp}(B) > \eta
-\]
-
-或：
+Tie-Breaker Probe 可能返回：
 
 ```text
-failure repeated
-hub belief challenged
-pre-commit before high-risk final delivery
-single-auditor evidence conflict
+NaN
+timeout
+environment_error
+insufficient_signal
+flaky_result
 ```
 
-则触发 Heterogeneous Attribution Committee。
+不可裁决信号不能被当成证伪信号。
+
+### 10.1 状态
+
+```text
+decidable
+non_decidable_once
+non_decidable_repeated
+undecidable_cluster
+requires_controlled_rollback
+requires_human_review
+```
+
+### 10.2 Degradation Policy
+
+当同一 conflict cluster 连续 \(M\) 次 probe 不可裁决：
+
+```text
+1. mark probe_family as undecidable
+2. freeze current conflict cluster
+3. downgrade confidence of competing auditor claims
+4. choose highest-reversibility / lowest-impact action if available
+5. if no safe action exists, controlled rollback
+6. if rollback too costly, broader retry or human-review-needed
+```
+
+原则：
+
+> **不可裁决 probe 只能降低证据可用性，不能直接证明某个 belief 错。**
+
+### 10.3 为什么不直接 taboo belief
+
+连续不可裁决可能是 probe 设计差、环境噪声、sandbox 不稳定或反馈不可观测导致。它不能逻辑推出 belief 错误。因此 BAGEL taboo 的应该是 probe family 或 conflict cluster，而不是直接 taboo belief 本身。
 
 ---
 
-## 10. 双账本协议：Pre-commit + Independent Audit
+## 11. ExtractNecessity：神经符号遗漏信念提取
 
-### 10.1 Executor Ledger
+Omitted Belief 是一等公民，但不能靠 Critic 自由脑补。
 
-Executor Ledger 是执行者提交的不可变账本：
+v1.1 写作：
+
+\[
+\mathcal{B}_{omitted}=ExtractNecessity(A,Trace,AST,DataFlow)\setminus \mathcal{B}_{committed}
+\]
+
+v1.2 明确：`ExtractNecessity` 是神经符号混合算子。
+
+### 11.1 两阶段定义
+
+\[
+ExtractNecessity=Verbalize_\phi\circ ExtractInvariant_{sym}
+\]
+
+第一阶段：确定性结构不变量提取。
+
+\[
+Z=ExtractInvariant_{sym}(A,Trace,AST,DataFlow)
+\]
+
+输出：
+
+```json
+{
+  "anchor": "src/foo.py:L42",
+  "symbol": "x.shape",
+  "operator": "len",
+  "constraint": "== 2",
+  "source": "AST_condition"
+}
+```
+
+第二阶段：受约束 verbalization。
+
+\[
+b_{omitted}=Verbalize_\phi(Z)
+\]
+
+输出：
+
+```json
+{
+  "claim": "The patch assumes input tensor rank is exactly 2.",
+  "trace_anchor": "src/foo.py:L42",
+  "source_invariant": "len(x.shape) == 2"
+}
+```
+
+### 11.2 约束
+
+LLM 只能 verbalize 已提取的不变量，不能自由发明 omitted belief。
+
+合法 omitted belief 必须引用：
+
+```text
+AST anchor
+patch line anchor
+dataflow anchor
+trace anchor
+runtime type anchor if available
+```
+
+因此 omitted belief 的客观性来自：
+
+```text
+symbolic anchor + constrained verbalization
+```
+
+不是纯符号 oracle，也不是自由 LLM 猜测。
+
+### 11.3 ExtractNecessity 剪枝
+
+为避免上下文爆炸，必要条件集合必须剪枝：
+
+```text
+1. 从 modified lines / symbols 出发。
+2. 在 AST / call graph 上计算 graph-distance。
+3. 默认只保留 D <= 2。
+4. 单次 attribution cycle 最多新增 K_omit 个 omitted beliefs。
+5. 高中心度全局依赖压缩为 black-box grouped axiom node。
+```
+
+---
+
+## 12. Delayed Feedback Attribution：延迟反馈归因
+
+长程任务中，某个 Action 当下通过测试，但在很晚才暴露失败。
+
+示例：
+
+```text
+Action 05 修改连接池配置。
+当时测试通过。
+Action 40 高并发测试触发死锁。
+```
+
+如果只按时间近邻归因，系统会错怪 Action 40，而忽略 Action 05。
+
+### 12.1 延迟反馈定义
+
+若：
+
+\[
+time(Y_t)-time(b_i)>\Delta
+\]
+
+且反馈仍可能与早期 Belief 有 artifact / contract / state 关联，则称为 delayed feedback candidate。
+
+### 12.2 Causal Bridge Node
+
+用 Causal Bridge Node 将晚期反馈回连早期 Belief。
+
+桥接类型：
+
+```text
+artifact_continuity: 同一文件/函数/patch artifact
+contract_continuity: 同一 API/input-output contract
+state_continuity: 同一 config/db/cache/env state
+regression_link: regression test 命中早期 patch
+performance_link: memory leak / timeout / concurrency pattern
+```
+
+### 12.3 LongRangeScore
+
+不建议简单按时间衰减，因为延迟不等于因果弱。
+
+定义：
+
+\[
+LongRangeScore(b_i,Y_t)=BridgeStrength(b_i,Y_t)\cdot Freshness(b_i)\cdot Reversibility(b_i)
+\]
+
+其中：
+
+- \(BridgeStrength\)：artifact / contract / state 证据强度；
+- \(Freshness\)：Belief 是否被后续修改 invalidated；
+- \(Reversibility\)：回滚或局部修正代价。
+
+桥接得分进入 Evidence Matrix 时作为额外权重项。
+
+### 12.4 原则
+
+> 延迟反馈不按最近时间归因，而按可解释桥接证据归因。
+
+---
+
+## 13. Probe 与 Popperian Falsification
+
+BAGEL 中的 Popperian Probe 指：
+
+> 在可执行环境中优先构造能推翻某个 Belief 的实验。
+
+它不是完整哲学主张，而是工程化 falsification-oriented design。
+
+Probe 生成应尽量由结构化 mutator 和 sandbox 执行，而不是让 LLM 自由写测试。
+
+---
+
+## 14. 双账本协议
+
+### 14.1 Executor Ledger
+
+记录：
 
 - BeliefCommit；
 - ActionProposal；
@@ -679,15 +934,13 @@ Executor Ledger 是执行者提交的不可变账本：
 - snapshot id；
 - timestamp。
 
-关键原则：
+规则：
 
-> **BeliefCommit 必须发生在 Action 之前。**
+> BeliefCommit 必须发生在 Action 之前。
 
-否则就是事后合理化。
+### 14.2 Critic Ledger
 
-### 10.2 Critic Ledger
-
-Critic Ledger 是审计者独立生成的账本：
+记录：
 
 - candidate faulty beliefs；
 - omitted beliefs；
@@ -696,211 +949,62 @@ Critic Ledger 是审计者独立生成的账本：
 - proposed probes；
 - probe sanity status。
 
-Critic 不应直接读 Executor 的长篇自然语言叙事，而应读 Shadow Fingerprint Graph。
+Critic 优先读取 Shadow Fingerprint Graph，而非 Executor 长篇自然语言叙事。
 
 ---
 
-## 11. Omitted Belief：遗漏信念的轨迹锚定
+## 15. Safe Revision 与 CascadeRisk
 
-Omitted Belief 是一等公民，但不能靠 Critic 脑补。
+信念修正不是单调的。修正一个 Belief 可能破坏下游偶然正确的动作。
 
-定义：
+### 15.1 Affected Action Set
 
 \[
-\mathcal{B}_{omitted} = ExtractNecessity(A, Trace, AST, DataFlow) \setminus \mathcal{B}_{committed}
+Affected(b_i)=\{a_j\in\mathcal{A}\mid b_i\leadsto a_j\}
 \]
 
-其中 `ExtractNecessity` 由符号系统或结构化分析产生，例如：
-
-- AST 中新增条件分支；
-- patch 中引入的 shape/rank/dtype 假设；
-- 调用图中的 API contract；
-- 数据流中的隐式前置条件；
-- 测试 trace 显示的实际依赖。
-
-### 11.1 示例
-
-Coder 提交的 Belief：
-
-```text
-bug 在 broadcasting branch。
-```
-
-Action patch 中出现：
-
-```python
-if len(x.shape) == 2:
-    ...
-```
-
-但 Coder 没声明：
-
-```text
-输入 tensor rank 应该为 2。
-```
-
-Runtime 可从 AST/dataflow 反推出 omitted belief：
-
-```text
-The patch assumes input tensor rank is 2.
-```
-
-这种 omitted belief 合法，因为它被执行轨迹锚定。
-
----
-
-## 12. Adversarial Probe：伪证优先探针
-
-BAGEL 的 Harness 不是验证器，而是归因探针。
-
-核心原则：
-
-> **不要证明信念正确，优先尝试杀死它。**
-
-### 12.1 探针生成约束
-
-LLM 不应自由手写测试。它只选择：
-
-```text
-target invariant
-mutation operator
-expected discrimination
-```
-
-具体 probe 由 deterministic mutator、AST tool、Hypothesis、sandbox 或 GUI detector 生成。
-
-### 12.2 Probe Sanity
-
-任何 probe 执行前必须通过 sanity check：
-
-1. 是否只测试声明的 invariant；
-2. 是否有明确失败判据；
-3. 是否可能产生 timeout/noisy signal；
-4. 是否安全；
-5. 是否能区分至少两个候选 Belief。
-
-第 1–4 项优先由规则系统判断；第 5 项在 MVP 阶段可由 LLM 辅助，但必须明确标记为 semantic sanity check，不能伪装成纯确定性判断。
-
----
-
-## 13. Heterogeneous Evidence-Mediated Audit
-
-多 Agent 在 BAGEL 中不是角色扮演，而是偏差隔离与证据审计。
-
-### 13.1 角色
-
-| 角色 | 作用 |
-|---|---|
-| Executor | 生成 BeliefCommit 和 ActionProposal |
-| Primary Auditor | 独立审计 FIG 快照，填 Evidence Matrix |
-| Adversarial Auditor | 在高不确定时挑战 Primary Auditor 归因 |
-| Arbiter | 程序化更新 evidence，不做语言理解 |
-| Environment Oracle | 测试、编译、probe、sandbox、GUI verifier |
-
-### 13.2 关键原则
-
-1. 不假设跨厂商模型天然正交；
-2. 异构性需要经验测量；
-3. 分歧不由投票、平均或辩论解决；
-4. 分歧必须转化为 Tie-Breaker Popper Probe，由外部反馈裁决；
-5. Auditor 的权重由历史任务类型上的归因可信度决定。
-
-### 13.3 触发条件
-
-只在以下情况启用异构审计：
-
-- attribution entropy 高；
-- 同一 failure 重复；
-- hub belief 被挑战；
-- final delivery 前；
-- single-auditor 与 feedback 矛盾；
-- patch 影响范围大。
-
----
-
-## 14. Safe Revision：非单调修正问题的正式回答
-
-信念修正不是单调的。修正一个 Belief 可能破坏基于错误 Belief 而偶然正确的下游 action。
-
-因此 BAGEL 必须定义 Safe Revision。
-
-### 14.1 Affected Action Set
-
-给定 Belief \(b_i\)，定义受影响动作集合：
+### 15.2 CascadeRisk
 
 \[
-Affected(b_i) = \{a_j \in \mathcal{A} \mid b_i \leadsto a_j\}
-\]
-
-即所有从 \(b_i\) 可达、直接或间接依赖它的动作。
-
-### 14.2 CascadeRisk 的可计算定义
-
-CascadeRisk 不能是黑盒。
-
-第一版定义为：
-
-\[
-CascadeRisk(b_i) = affected\_ratio(b_i) \cdot coupling(b_i) \cdot (1 - verification\_coverage(b_i))
+CascadeRisk(b_i)=affected\_ratio(b_i)\cdot coupling(b_i)\cdot (1-verification\_coverage(b_i))
 \]
 
 其中：
 
 \[
-affected\_ratio(b_i) = \frac{|Affected(b_i)|}{\max(1, |\mathcal{A}|)}
+affected\_ratio(b_i)=\frac{|Affected(b_i)|}{\max(1,|\mathcal{A}|)}
 \]
 
 \[
-coupling(b_i) = \frac{1}{|Affected(b_i)|}\sum_{a_j \in Affected(b_i)} c(a_j,b_i)
+coupling(b_i)=\frac{1}{|Affected(b_i)|}\sum_{a_j\in Affected(b_i)}c(a_j,b_i)
 \]
 
-耦合分数：
+耦合分数定义：
 
 \[
 c(a_j,b_i)=
 \begin{cases}
-1.0, & a_j \text{ directly supported by } b_i \\
+1.0, & a_j \text{ directly uses or is supported by } b_i \\
+0.7, & a_j \text{ depends on an action directly supported by } b_i \\
 0.5, & a_j \text{ transitively depends on } b_i \\
-0, & a_j \text{ independent}
+0.3, & a_j \text{ shares modified artifact or contract with } b_i \\
+0, & a_j \text{ is independent of } b_i
 \end{cases}
 \]
 
-独立验证覆盖率：
+验证覆盖率：
 
 \[
-verification\_coverage(b_i)=\frac{\#\text{downstream actions verified by independent probes/regression checks}}{\max(1, |Affected(b_i)|)}
+verification\_coverage(b_i)=\frac{\#\text{downstream actions verified by independent probes/regression checks}}{\max(1,|Affected(b_i)|)}
 \]
 
-因此：
-
-```text
-影响范围越大，风险越高；
-下游耦合越强，风险越高；
-独立验证越少，风险越高。
-```
-
-### 14.3 Safe Revision 定义
-
-对 \(b_i\) 的修正 \(b_i \rightarrow b_i'\) 是 safe 的，当且仅当：
-
-1. 需要重新生成的动作主要位于 \(Affected(b_i)\) 内；
-2. 不依赖 \(b_i\) 的下游动作不会被破坏；
-3. cascade risk 小于阈值；
-4. probe 或 regression subset 能验证核心不变量未破坏。
-
-形式化：
+### 15.3 Safe Revision
 
 \[
-SafeRevision(b_i) = \mathbb{I}[CascadeRisk(b_i) < \kappa \land Impact(b_i) < K]
+SafeRevision(b_i)=\mathbb{I}[CascadeRisk(b_i)<\kappa \land Impact(b_i)<K]
 \]
 
-其中：
-
-- \(CascadeRisk\)：级联失败风险；
-- \(Impact\)：拓扑影响规模；
-- \(K\)：拓扑影响预算。
-
-### 14.4 Revision Protocol
+协议：
 
 ```text
 if SafeRevision(b_i):
@@ -908,512 +1012,383 @@ if SafeRevision(b_i):
     regenerate affected local actions
     run targeted probes
 else:
-    mark downstream nodes stale
+    mark downstream stale
     estimate expanded revision cost
-    either expand revision scope or degrade to broader retry
+    expanded revision / controlled rollback / broader retry
 ```
-
-这把“修正可能变坏”的问题转化为可计算风险判断。
 
 ---
 
-## 15. Lazy Revision 与 Stale Marking
+## 16. Snapshot Isolation 与 Lazy Revision 状态机
 
-当 hub belief 被证伪时，不应立即重写所有下游节点，否则 token 和时间成本爆炸。
+v1.2 明确协调归因快照与 JIT Regeneration。
 
-BAGEL 使用 lazy stale marking：
+### 16.1 Attribution Cycle
 
 ```text
-1. 修正 hub belief
-2. 将所有依赖它的 downstream nodes 标记 stale
-3. 暂不物理重生成全部下游 action
-4. 当某个 stale action 即将被执行时，JIT regeneration
-5. 执行前运行局部 probe
+FIG snapshot frozen
+Executor cannot execute new external action
+Auditor and Arbiter work on frozen graph version
+Arbiter may mark nodes stale
+No JIT regeneration occurs inside the frozen cycle
 ```
 
-这避免级联重写，同时不保留错误节点的活跃地位。
+### 16.2 Cycle Commit
+
+归因结束后：
+
+```text
+ArbiterDecision committed
+new graph version created
+stale nodes written into active graph
+revision plan recorded
+```
+
+### 16.3 Execution Phase
+
+只有在新 execution phase 中，当 Executor 即将使用 stale action：
+
+```text
+Runtime triggers JIT regeneration
+shadow worktree restored to parent commit
+local action regenerated
+probe/regression validated
+verified diff merged back
+```
+
+原则：
+
+> JIT Regeneration 不发生在冻结归因周期内部，而发生在归因提交后的新执行阶段。
 
 ---
 
-## 16. Best-of-N 挑战：BAGEL 优势的理论条件与有界分析
+## 17. Topological Condensation Invariant
 
-BAGEL 不声称总是优于 Best-of-N + Verifier。它只在特定任务结构下有理论优势。
+长程 FIG 会增长。SQLite WAL 可保存完整事件流，但 active graph 若无限增长，会拖慢 CascadeRisk、impact analysis 和审计投影。
 
-### 16.1 Best-of-N 基线
+因此引入拓扑浓缩不变量。
 
-若任务长度为 \(T\)，每一步盲目采样走对概率为 \(p\)，则单条轨迹成功概率近似为：
+### 17.1 可浓缩子图
 
-\[
-P_{single} \approx p^T
-\]
+子图 \(G_s\) 可浓缩，当且仅当：
 
-Best-of-N 成功率：
-
-\[
-P_{BoN} = 1 - (1 - p^T)^N
-\]
-
-当 \(T\) 大且 \(p<1\) 时，\(p^T\) 指数衰减。Best-of-N 需要大量样本才能撞中完整正确轨迹。
-
-### 16.2 BAGEL 优势成立条件
-
-BAGEL 在同预算下优于 Best-of-N 的必要条件至少包括：
-
-#### 条件 1：Persistent Belief Error
-
-失败根源是持久性信念错误，而非随机采样噪声。
+1. 内部没有 active challenged belief；
+2. 内部 Belief 状态属于：
 
 ```text
-如果失败只是随机生成质量波动，Best-of-N 更有效。
-如果失败来自同一错误信念重复污染后续动作，BAGEL 更有效。
+survived | attributed | retired | noise_disturbance
 ```
 
-#### 条件 2：Long-Horizon Accumulation
+3. 子图对外只通过稳定接口交互；
+4. 所有外部依赖可由接口替代。
 
-任务具有长程累积结构，同一错误信念会跨多个步骤持续造成失败。
+### 17.2 Interface
 
-#### 条件 3：Local Revisability
+\[
+Interface(G_s)=\{inputs,outputs,modified\_artifacts,contracts,risk\_summary\}
+\]
 
-错误是局部可修正的，即修正少量 Belief 后，大部分轨迹或上下文可复用。
+外部依赖条件：
 
-#### 条件 4：Executable Feedback Informative
+\[
+Dep(v,G_s)=Dep(v,Interface(G_s))
+\]
 
-外部反馈或 probe 能提供可裁决信号。
+### 17.3 Condensation
 
-### 16.3 有界成本分析
+\[
+G_s \rightarrow SuperBeliefNode(S)
+\]
+
+SuperBeliefNode 保留：
+
+```text
+interface contract
+summary belief
+survival evidence
+risk summary
+artifact fingerprints
+expand pointer to event store
+```
+
+内部细节从 active graph 移除，但不可变事件流保留完整历史，可按需展开。
+
+### 17.4 复杂度表述
+
+BAGEL 不声称全局 \(O(1)\)。更准确地说：
+
+> Condensation bounds active-graph traversal by the size of the uncondensed frontier, not the full historical event graph.
+
+即：
+
+\[
+Cost(CascadeRisk)=O(|Frontier(\mathcal{G})|+|Affected_{active}|)
+\]
+
+而不是：
+
+\[
+O(|FullHistory|)
+\]
+
+---
+
+## 18. Heterogeneous Evidence-Mediated Audit
+
+多 Agent 在 BAGEL 中不是角色扮演，而是偏差隔离与证据审计。
+
+角色：
+
+| 角色 | 作用 |
+|---|---|
+| Executor | 生成 BeliefCommit 和 ActionProposal |
+| Primary Auditor | 独立审计 FIG 快照 |
+| Adversarial Auditor | 高不确定/冲突时挑战 Primary Auditor |
+| Arbiter | 程序化合并证据，不做语言理解 |
+| Environment Oracle | 测试、编译、probe、sandbox、GUI verifier |
+
+原则：
+
+```text
+不假设跨厂商模型天然正交
+异构性需要经验测量
+分歧不靠投票解决
+分歧必须转化为 probe 或降级策略
+Auditor 权重由历史可信度更新
+```
+
+---
+
+## 19. Best-of-N 理论边界
+
+BAGEL 不声称永远优于 Best-of-N。
+
+若任务长度为 \(T\)，单步盲采样正确率为 \(p\)：
+
+\[
+P_{single}\approx p^T
+\]
+
+Best-of-N：
+
+\[
+P_{BoN}=1-(1-p^T)^N
+\]
+
+BAGEL 优势成立条件：
+
+1. Persistent Belief Error；
+2. Long-Horizon Accumulation；
+3. Local Revisability；
+4. Executable Feedback Informative。
 
 设：
 
 - \(T\)：完整轨迹长度；
 - \(T_{err}\)：错误信念污染的后续步骤数；
-- \(T_{prefix}=T-T_{err}\)：局部修正后可复用的前缀长度；
+- \(T_{prefix}=T-T_{err}\)：可复用前缀；
 - \(C_{attrib}\)：归因成本；
 - \(C_{probe}\)：探针成本；
-- \(C_{regen}\)：局部重生成成本，近似与 \(T_{err}\) 成正比；
-- \(N\)：Best-of-N 的采样条数。
+- \(C_{regen}\)：局部重生成成本。
 
-Best-of-N 每次采样需要走完整轨迹：
+Best-of-N 成本：
 
 \[
-Cost_{BoN} \approx N \cdot T
+Cost_{BoN}\approx N\cdot T
 \]
 
-BAGEL 的成本近似为：
+BAGEL 恢复成本：
 
 \[
-Cost_{BAGEL} \approx T_{prefix} + C_{attrib} + C_{probe} + T_{err}
+Cost_{BAGEL}\approx T_{prefix}+C_{attrib}+C_{probe}+T_{err}
 \]
 
-因为已有前缀可复用，实际新增恢复成本可写为：
+失败后新增恢复成本：
 
 \[
-Cost_{recovery} \approx C_{attrib} + C_{probe} + T_{err}
+Cost_{recovery}\approx C_{attrib}+C_{probe}+T_{err}
 \]
 
 当：
 
 \[
-T_{err} \ll T
+T_{err}\ll T
 \]
 
 且：
 
 \[
-C_{attrib} + C_{probe} \ll (N-1)T
+C_{attrib}+C_{probe}\ll (N-1)T
 \]
 
-或更保守地，在比较“失败后恢复”成本时：
+或更保守地：
 
 \[
-C_{attrib} + C_{probe} \ll (N-1)T_{err}
+C_{attrib}+C_{probe}\ll (N-1)T_{err}
 \]
 
-则 BAGEL 具备 cost-to-success 优势。
-
-这不是无条件定理，而是可测量的有界分析。实验应直接测量：
-
-```text
-T_err / T
-C_attrib
-C_probe
-C_regen
-N required by Best-of-N
-actual cost-to-success
-```
+BAGEL 具有 cost-to-success 优势。
 
 ---
 
-## 17. Amortized Failure Memory 的定位
+## 20. Amortized Failure Memory 的定位
 
-Amortized Failure Memory 是 BAGEL 的长期扩展方向，不作为第一篇论文必须完全兑现的核心贡献。
+Amortized Failure Memory 是扩展方向，不作为第一阶段核心贡献。
 
-### 17.1 它存什么
-
-不是存具体 bug 怎么修，而是存结构失效模式：
-
-```json
-{
-  "task_signature": ["PyTorch", "distributed", "multi-GPU", "all_reduce"],
-  "high_risk_belief_type": "environment_assumption",
-  "common_failure_pattern": "rank/world_size mismatch or inconsistent tensor shape across ranks",
-  "recommended_falsification_policy": [
-    "check rank/world_size consistency",
-    "run CPU/GPU differential probe",
-    "validate tensor shape across ranks"
-  ],
-  "historical_support": {
-    "cases": 12,
-    "confirmed": 8
-  }
-}
-```
-
-### 17.2 它如何用
-
-在新任务初始化时，它作为风险先验：
+它存储：
 
 ```text
-This task resembles previous distributed backend failures.
-Prioritize environment_assumption probes before patching.
+task signature
+high-risk belief type
+common failure pattern
+recommended probe policy
+historical support
 ```
 
-### 17.3 定稿定位
-
-第一阶段：可作为系统 extension 与未来研究。  
-第二阶段：若实现完整记忆检索和 cold-start 提升实验，可升级为正式 contribution。
+它不存具体修补方案。
 
 ---
 
-## 18. 存储与呈现：不可变事件流 + Shadow Fingerprint Graph
-
-### 18.1 Truth Source
-
-底层真相源：
-
-```text
-SQLite WAL + immutable event stream
-```
-
-任何事件只追加，不覆盖。
-
-核心事件：
-
-```text
-BeliefCommitted
-ActionProposed
-ActionExecuted
-FeedbackReceived
-AuditStarted
-AuditCompleted
-ProbeGenerated
-ProbeExecuted
-ArbiterUpdated
-BeliefRevised
-BeliefRetired
-BeliefStaled
-SubgraphCondensed
-FailureModeAmortized
-```
-
-### 18.2 Active FIG
-
-内存中使用：
-
-```text
-NetworkX MultiDiGraph
-```
-
-维护当前任务活跃 FIG。
-
-### 18.3 Shadow Fingerprint Graph
-
-Critic 不直接读取完整 Executor Transcript。Runtime 从事件流投影出 Shadow Fingerprint Graph：
-
-包括：
-
-- atomic claim；
-- belief identity；
-- supported action fingerprint；
-- patch diff fingerprint；
-- AST/dataflow necessity set；
-- raw feedback summary；
-- signal quality；
-- dependency edges；
-- omitted-belief anchors。
-
-排除：
-
-- 未结构化 CoT；
-- Coder 长篇自我叙事；
-- 情绪化措辞；
-- 多余聊天上下文。
-
-目的：降低 Critic 被 Executor 叙事污染的概率。
-
----
-
-## 19. Snapshot Isolation：归因周期的快照隔离
-
-一次 failure 触发一个 attribution cycle。
-
-在该周期内：
-
-1. FIG 冻结为只读快照；
-2. Auditor 和 Arbiter 基于同一 snapshot 工作；
-3. Executor 不产生新的外部 action；
-4. Arbiter 裁决后才提交 revision；
-5. revision 生成新 graph version。
-
-这保证因果分析是在静止世界上进行，避免图版本不一致。
-
----
-
-## 20. BAGEL Runtime 标准循环
+## 21. 标准 Runtime 循环
 
 ```text
 1. Task enters runtime.
-
 2. Executor reads active FIG slice.
-
 3. Executor emits Nominal BeliefCommit before high-impact action.
-
-4. Runtime validates forward structural constraints:
-   - identity exists, even if provisional
-   - falsification condition exists
-   - supported action intent exists
-   - not duplicate / stale / taboo
-   - no feedback coupling required at this stage
-
+4. Runtime validates forward structural constraints.
 5. Executor emits ActionProposal.
-
-6. Runtime materializes action fingerprint and updates belief identity:
-   - provisional -> confirmed
-   - or identity_mismatch_alert
-
+6. Runtime materializes action fingerprint and updates belief identity.
 7. Runtime executes action in sandbox.
-
 8. Environment emits raw Feedback.
-
 9. Runtime labels signal_quality.
-
 10. If success:
-   - update belief survival statistics
-   - maybe condense stable subgraph
-   - maybe store success/failure pattern
-
+    update survival statistics;
+    maybe condense stable subgraph.
 11. If failure:
-   - freeze graph snapshot
-   - sample attribution K times
-   - compute empirical entropy
-
-12. If low uncertainty:
-   - run local attribution
-
-13. If high uncertainty / high impact:
-   - trigger heterogeneous auditor
-
-14. Auditor receives Shadow Fingerprint Graph.
-
-15. Auditor fills Evidence Matrix:
-   - support / contradiction scores
-   - omitted belief candidates anchored to trace
-   - proposed invariant probes
-
-16. Arbiter checks conflict:
-   - if conflict high, trigger Tie-Breaker Popper Probe
-
-17. Probe Sanity Checker filters probes.
-
-18. Runtime executes valid probes.
-
-19. Arbiter performs asymmetric causal activation update.
-
-20. Runtime marks beliefs:
-   - attributed
-   - noise_disturbance
-   - revised
-   - retired
-   - stale
-   - survived
-
-21. SafeRevision check.
-
-22. Executor regenerates affected local slice or broader retry.
-
-23. Task continues.
+    freeze graph snapshot;
+    sample attribution;
+    compute entropy.
+12. If high uncertainty:
+    trigger heterogeneous audit.
+13. Auditor receives Shadow Fingerprint Graph.
+14. Auditor fills Evidence Matrix.
+15. Arbiter checks conflict.
+16. If conflict high:
+    trigger Tie-Breaker Probe.
+17. If probe non-decidable repeatedly:
+    apply degradation policy.
+18. Arbiter performs asymmetric bounded update.
+19. Runtime marks beliefs:
+    attributed / noise / revised / retired / stale / survived.
+20. SafeRevision check.
+21. Commit attribution decision and graph version.
+22. Execution phase resumes.
+23. If stale action needed:
+    JIT regenerate in shadow worktree.
 ```
 
 ---
 
-## 21. 实验协议
+## 22. 实验协议
 
-### 21.1 实验 A：同预算 Best-of-N 对比
-
-必须固定：
-
-- same base model；
-- same token budget；
-- same tool budget；
-- same time budget；
-- same environment；
-- same task set。
-
-指标：
-
-- final success rate；
-- recovery after first failure；
-- cost-to-success；
-- wasted retry ratio；
-- number of full resamples avoided；
-- measured \(T_{err}/T\)；
-- measured attribution overhead。
-
-### 21.2 实验 B：Attribution → Recovery 因果链
-
-消融：
-
-| Variant | 目的 |
-|---|---|
-| no FIG | 证明图表示必要 |
-| no pre-commit | 证明防事后合理化必要 |
-| no omitted belief audit | 证明隐藏假设检测必要 |
-| no adversarial probe | 证明伪证探针必要 |
-| no heterogeneous audit | 证明异构审计在高不确定任务有价值 |
-| no safe revision | 证明非单调修正控制必要 |
-| linear evidence aggregation | 证明非对称聚合必要 |
-| no counterfactual priming | 证明反事实干预稳定性必要 |
-
-### 21.3 实验 C：Probe 信息增益
+### 22.1 主 Benchmark
 
 比较：
 
-- random probe；
-- Executor-generated probe；
-- Auditor-generated probe；
-- deterministic invariant mutator probe；
-- tie-breaker probe。
+```text
+BAGEL full
+ReAct-style
+Reflexion-style
+Fixed multi-agent
+Best-of-N + Verifier
+可运行开源 agent
+```
 
 指标：
 
-- attribution entropy reduction；
-- valid signal rate；
-- noisy signal rate；
-- recovery success。
+```text
+resolved_rate
+recovery_after_first_failure
+cost_to_success
+regression_breakage_rate
+valid_probe_rate
+entropy_reduction
+```
 
-### 21.4 实验 D：Omitted Belief Audit
+### 22.2 消融
 
-评估 Critic 是否能发现未声明但被 AST/dataflow 证实的隐含依赖。
+```text
+no FIG
+no pre-commit
+no omitted belief
+no adversarial probe
+linear evidence aggregation
+no safe revision
+no delayed feedback bridge
+no condensation
+no counterfactual priming
+```
 
-指标：
+### 22.3 机制实验
 
-- omitted belief precision；
-- omitted belief recall；
-- downstream recovery improvement；
-- false hallucinated omitted belief rate。
+专门验证：
 
-### 21.5 实验 E：Safe Revision
-
-比较：
-
-- direct revision；
-- lazy stale marking；
-- topological impact analysis；
-- full retry。
-
-指标：
-
-- cascade failure rate；
-- local repair success；
-- regression breakage；
-- cost-to-recovery。
+- delayed feedback bridge；
+- non-decidable probe degradation；
+- topological condensation；
+- bounded asymmetric activation；
+- neuro-symbolic omitted belief extraction。
 
 ---
 
-## 22. 第一论文的贡献边界
+## 23. 论文贡献边界
 
-第一阶段论文建议只承诺三项核心贡献：
+为避免贡献过宽，论文对外建议收敛为三项。
 
-### Contribution 1：新问题定义
+### Contribution 1：Problem Formulation
 
 > Long-horizon agent recovery as falsifiable belief-state credit assignment under executable feedback.
 
-### Contribution 2：新表示
+### Contribution 2：Representation
 
-> FIG：Falsifiable Intervention Graph，把轨迹表示为 belief-action-feedback-probe 结构。
+> FIG + dual-ledger protocol represent long-horizon trajectories as auditable belief-action-feedback-probe graphs.
 
-### Contribution 3：新机制
+### Contribution 3：Recovery Runtime
 
-> Nominal/Attributed belief lifecycle、Pre-commit dual ledger、trace-anchored omitted belief、heterogeneous evidence audit、asymmetric Evidence Matrix Arbiter、Tie-Breaker Popper Probe、adversarial probe、safe lazy revision、counterfactual priming。
+> Evidence-mediated recovery runtime with bounded asymmetric arbitration, falsification probes, safe revision, delayed-feedback bridging, and active-graph condensation.
 
-### Extension：Amortized Failure Memory
-
-作为扩展机制和后续论文方向，不在第一阶段过度承诺。
+其他机制作为系统组件展开，不在贡献列表里逐项堆砌。
 
 ---
 
-## 23. 产品化路线
-
-### 23.1 BAGEL-Coder
-
-主战场。
-
-目标：同模型同预算下，提高 coding agent 的最终交付成功率、失败后恢复率和 cost-to-success。
-
-适合任务：
-
-- SWE-bench 类真实 issue 修复；
-- DL framework bug repair；
-- terminal long-horizon task；
-- repo-level feature implementation；
-- fuzzing / harness generation。
-
-### 23.2 BAGEL-GUI / Genshin Agent
-
-第二验证域。
-
-目标：证明同一套 FIG + probe + attribution + safe revision 可迁移到视觉长程任务。
-
-对应关系：
-
-| Coding Agent | GUI / Genshin Agent |
-|---|---|
-| code invariant | visual / state invariant |
-| pytest | screen verifier |
-| AST/dataflow | UI element / map state graph |
-| patch | click / move / interact |
-| probe test | viewpoint shift / OCR / map open / minimap check |
-
----
-
-## 24. 最终理论边界
+## 24. 适用边界
 
 BAGEL 有优势的任务：
 
 ```text
 long-horizon
-sparse delayed feedback
+sparse or delayed feedback
 persistent belief error
 local revisability
 executable or semi-executable feedback
 reusable intermediate structure
 ```
 
-BAGEL 不适合或优势较弱的任务：
+优势弱的任务：
 
 ```text
 single-shot generation
 pure creativity
 no executable feedback
-failure dominated by random sampling noise
-global non-local dependencies
-all-or-nothing tasks with no reusable structure
+random sampling noise dominated
+global all-or-nothing dependencies
 ```
 
 ---
 
 ## 25. 最终共识句
 
-BAGEL 的最终灵魂句：
+英文：
 
 > **BAGEL makes agents recover by falsifying and revising the beliefs that caused their failures, rather than blindly retrying actions.**
 
@@ -1433,13 +1408,33 @@ BAGEL 的最终灵魂句：
 
 ## 26. 定稿结论
 
-BAGEL 当前理论版本已经达到：
+BAGEL v1.2 已经从“概念框架”进入“可长期运行的 Agent Runtime 理论”阶段。
 
-1. **理论自洽**：Belief、Feedback、Evidence Matrix、Revision、Audit 均有操作定义；
-2. **工程可行**：NetworkX + SQLite + sandbox + API model 即可做 MVP；
-3. **实验可证伪**：每个核心模块都有对应消融；
-4. **边界诚实**：明确承认不适用所有任务，不承诺绝对因果识别或必然收敛；
-5. **产品有价值**：在长程 coding / GUI / 游戏 / 软件可靠性任务中，有机会显著提升最终交付质量。
+它现在具备：
 
-因此，BAGEL 可以作为接下来一段时间项目推进的理论指导。下一步应进入 **BAGEL-Coder MVP**：用最小实现验证 FIG、双账本、Evidence Matrix、伪证探针、安全修正和同预算 Best-of-N 对比。
+1. **操作定义**：Belief、Feedback、Probe、Evidence、Revision 均可工程化；
+2. **统计诚实性**：不再伪估计互信息，而使用有限样本 feedback shift；
+3. **神经符号边界清楚**：ExtractNecessity 不再假装纯符号 Oracle；
+4. **长程鲁棒性**：补齐 delayed feedback、non-decidable probe、graph condensation；
+5. **安全修正机制**：CascadeRisk、SafeRevision、JIT regeneration 明确；
+6. **实验可证伪**：每个核心主张都有对应消融；
+7. **论文贡献收敛**：避免堆机制，突出统一理论主线。
+
+下一步不应继续无限扩展理论，而应进入：
+
+```text
+Mechanism Dev v2
+BAGEL-Coder infrastructure completion
+SWE-bench small subset
+core ablation matrix
+paper-grade case study
+```
+
+最终原则：
+
+> **Theory should now be frozen enough to build; experiments should now be hard enough to break it.**
+
+中文：
+
+> **理论现在已经足够冻结，可以开工；实验现在必须足够困难，才能真正检验它。**
 

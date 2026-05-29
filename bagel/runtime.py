@@ -13,6 +13,7 @@ from bagel.agents.executor import DeterministicExecutor
 from bagel.agents.model_executor import ModelBackedExecutor
 from bagel.arbiter.arbiter import Arbiter
 from bagel.arbiter.evidence_matrix import EvidenceMatrixBuilder
+from bagel.arbiter.feedback_shift import estimate_discrete_tvd, estimate_improve, estimate_interventional_feedback_shift
 from bagel.arbiter.safe_revision import SafeRevisionChecker
 from bagel.audit.committee import AuditCommittee
 from bagel.config.loader import BagelConfig
@@ -23,6 +24,7 @@ from bagel.graph.snapshots import freeze_graph
 from bagel.models.gateway import ModelGateway
 from bagel.models.prompts import prompt_registry_snapshot
 from bagel.probe.engine import ProbeEngine
+from bagel.probe.degradation import ProbeDegradationTracker
 from bagel.probe.sanity import ProbeSanityChecker
 from bagel.repo.static_analysis import StaticAnalyzer
 from bagel.repo.workspace import Workspace, WorkspaceManager
@@ -31,9 +33,11 @@ from bagel.sandbox.command_runner import LocalSandbox
 from bagel.schemas.action import ActionProposal
 from bagel.schemas.base import EventType, new_id, sha256_text
 from bagel.schemas.belief import BeliefCommit
+from bagel.schemas.bridge import CausalBridgeNode
 from bagel.schemas.decision import ArbiterDecision
 from bagel.schemas.evidence import EvidenceMatrix
 from bagel.schemas.feedback import FeedbackNode
+from bagel.schemas.intervention import AllowedChangeScope, FrozenContext, ProxyInterventionContract
 from bagel.schemas.probe import ProbeProposal, ProbeResult
 from bagel.schemas.task import CodingTask, TaskResult
 from bagel.runtime_budget import TokenBudgetPartition
@@ -68,6 +72,7 @@ class BagelRuntime:
         self.evidence_builder = EvidenceMatrixBuilder()
         self.arbiter = Arbiter(self.config.arbiter)
         self.probe_engine = ProbeEngine(self.sandbox)
+        self.probe_degradation = ProbeDegradationTracker(max_repeated_non_decidable=self.config.probe.max_tiebreaker_probes)
         self.probe_sanity = ProbeSanityChecker()
         self.safe_revision = SafeRevisionChecker(self.config.revision)
         self.committee = AuditCommittee(
@@ -93,7 +98,7 @@ class BagelRuntime:
         try:
             return self._run_task_inner(task, run_id, workspace, store, fig, started)
         except KeyboardInterrupt:
-            self._event(store, run_id, task.task_id, fig, "GracefulShutdownTriggered", {"reason": "KeyboardInterrupt"}, actor="runtime")
+            self._event(store, run_id, task.task_id, fig, EventType.GracefulShutdownTriggered, {"reason": "KeyboardInterrupt"}, actor="runtime")
             metrics: dict[str, Any] = {"wall_clock_time": time.time() - started, "final_success_rate": 0.0, "patch_correctness": False, "cost_to_success": None, "wasted_retry_ratio": 0.0, "token_cost": self._model_token_total, "model_cost_usd": self._model_cost_total, "tool_call_count": 0, "iterations": 0, "first_pass_success_rate": 0.0, "valid_probe_rate": 0.0, "noisy_probe_rate": 0.0, "recovery_after_first_failure": False, "entropy_reduction": 0.0, "omitted_belief_precision": 0.0, "omitted_belief_recall": 0.0, "cascade_failure_rate": 0.0, "regression_breakage_rate": 0.0}
             return self._finalize(False, run_id, task, workspace, fig, store, metrics, started)
         finally:
@@ -127,16 +132,32 @@ class BagelRuntime:
             "patch_correctness": False,
             "wall_clock_time": 0.0,
             "iterations": 0,
+            "interventional_feedback_shift": 0.0,
+            "feedback_tvd": 0.0,
+            "improve_score": 0.0,
+            "attribution_top1_hit": None,
+            "precision_at_1": None,
+            "recall_at_1": None,
+            "mean_faulty_rank": None,
+            "valid_revision_rate": 0.0,
+            "fidelity_pass_rate": 0.0,
+            "improve_positive_rate": 0.0,
+            "unsafe_revision_rate": 0.0,
+            "fig_overhead_ratio": 0.0,
+            "active_node_count": 0,
+            "frontier_size": 0,
+            "graph_query_latency": 0.0,
+            "condensed_nodes": 0,
         }
         # -- Initialization phase --
         self._event(store, run_id, task.task_id, fig, EventType.TaskStarted, task.model_dump(mode="json"), actor="runtime")
         self._event(store, run_id, task.task_id, fig, EventType.RepoPrepared, {"workspace": str(workspace.root), "initial_commit": workspace.initial_commit}, actor="workspace")
         self._event(store, run_id, task.task_id, fig, EventType.PromptRegistrySnapshot, {"prompts": prompt_registry_snapshot()}, actor="runtime")
         repo_metadata = self.workspace_manager.detect_metadata(workspace.root)
-        self._event(store, run_id, task.task_id, fig, "RepoMetadataDetected", repo_metadata.model_dump(mode="json"), actor="workspace")
+        self._event(store, run_id, task.task_id, fig, EventType.RepoMetadataDetected, repo_metadata.model_dump(mode="json"), actor="workspace")
         install_command = self.workspace_manager.detect_dependency_install_command(repo_metadata)
         if install_command:
-            self._event(store, run_id, task.task_id, fig, "DependencyInstallDetected", {"command": install_command}, actor="workspace")
+            self._event(store, run_id, task.task_id, fig, EventType.DependencyInstallDetected, {"command": install_command}, actor="workspace")
         self._write_reproducibility_inputs(workspace, task)
         self._event(store, run_id, task.task_id, fig, EventType.GraphInitialized, {"graph_version": fig.version}, actor="graph")
 
@@ -202,25 +223,25 @@ class BagelRuntime:
                                 "invalidated_by": list(set(active.invalidated_by + ["file_deleted"]))
                             })
                             fig.update_belief(staled)
-                            self._event(store, run_id, task.task_id, fig, "BeliefStaledByStructureConstraint", {"belief_id": active.belief_id, "file": cond.get("file")}, actor="runtime")
+                            self._event(store, run_id, task.task_id, fig, EventType.BeliefStaledByStructureConstraint, {"belief_id": active.belief_id, "file": cond.get("file")}, actor="runtime")
 
             # Budget pre-check: wall clock
             elapsed = time.time() - started
             if elapsed >= max_wall_time:
-                self._event(store, run_id, task.task_id, fig, "BudgetExhausted", {"reason": "wall_time", "elapsed": elapsed, "limit": max_wall_time}, actor="runtime")
+                self._event(store, run_id, task.task_id, fig, EventType.BudgetExhausted, {"reason": "wall_time", "elapsed": elapsed, "limit": max_wall_time}, actor="runtime")
                 break
 
             # Budget pre-check: tokens
             if self.budget.remaining_executor_tokens <= 0:
-                self._event(store, run_id, task.task_id, fig, "BudgetExhausted", {"reason": "token_budget", "used": self.budget.executor_tokens, "max": self.budget.max_tokens - self.budget.meta_budget}, actor="runtime")
+                self._event(store, run_id, task.task_id, fig, EventType.BudgetExhausted, {"reason": "token_budget", "used": self.budget.executor_tokens, "max": self.budget.max_tokens - self.budget.meta_budget}, actor="runtime")
                 break
 
             # Budget pre-check: tool calls (rough proxy via iteration * 2)
             if metrics["tool_call_count"] >= max_iterations * 4:
-                self._event(store, run_id, task.task_id, fig, "BudgetExhausted", {"reason": "tool_call_budget", "count": metrics["tool_call_count"]}, actor="runtime")
+                self._event(store, run_id, task.task_id, fig, EventType.BudgetExhausted, {"reason": "tool_call_budget", "count": metrics["tool_call_count"]}, actor="runtime")
                 break
 
-            self._event(store, run_id, task.task_id, fig, "IterationStarted", {"iteration": iteration, "max_iterations": max_iterations}, actor="runtime")
+            self._event(store, run_id, task.task_id, fig, EventType.IterationStarted, {"iteration": iteration, "max_iterations": max_iterations}, actor="runtime")
 
             # -- Attribution cycle --
             is_final_delivery = iteration >= max_iterations
@@ -248,11 +269,11 @@ class BagelRuntime:
 
             # -- Handle arbiter decision --
             if decision.decision == "stop_failure":
-                self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": "stop_failure"}, actor="runtime")
+                self._event(store, run_id, task.task_id, fig, EventType.IterationEnded, {"iteration": iteration, "decision": "stop_failure"}, actor="runtime")
                 break
 
             if decision.decision == "broader_retry":
-                self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": "broader_retry"}, actor="runtime")
+                self._event(store, run_id, task.task_id, fig, EventType.IterationEnded, {"iteration": iteration, "decision": "broader_retry"}, actor="runtime")
                 # Refresh beliefs, then attempt repair with the new perspective
                 belief = self.executor.propose_initial_belief(task, fig)
                 fig.add_belief(belief)
@@ -279,7 +300,7 @@ class BagelRuntime:
                 # Wire stale shadow worktrees for JIT regeneration.
                 if safe and safe.stale_actions:
                     self._handle_stale_actions(run_id, task, workspace, store, fig, safe.stale_actions)
-                self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": "mark_stale"}, actor="runtime")
+                self._event(store, run_id, task.task_id, fig, EventType.IterationEnded, {"iteration": iteration, "decision": "mark_stale"}, actor="runtime")
                 # After stale marking, re-propose and retry
                 target = decision.target_beliefs[0] if decision.target_beliefs else belief.belief_id
                 target_belief = next((item for item in fig.active_beliefs() if item.belief_id == target), belief)
@@ -302,7 +323,7 @@ class BagelRuntime:
                 done = True
                 continue
 
-            self._event(store, run_id, task.task_id, fig, "IterationEnded", {"iteration": iteration, "decision": decision.decision, "feedback_result": feedback.result}, actor="runtime")
+            self._event(store, run_id, task.task_id, fig, EventType.IterationEnded, {"iteration": iteration, "decision": decision.decision, "feedback_result": feedback.result}, actor="runtime")
 
         # -- Finalization: retire all remaining active beliefs on failure --
         if not done:
@@ -361,6 +382,16 @@ class BagelRuntime:
                 task, target_belief, workspace.root, tools, context_manager, max_tool_calls=10
             )
         repair_action = self._materialize_action(repair_action, workspace, target_belief)
+        intervention = self._proxy_intervention_contract(target_belief, repair_action, task, workspace)
+        self._event(
+            store,
+            run_id,
+            task.task_id,
+            fig,
+            EventType.ProxyInterventionRecorded,
+            intervention.model_dump(mode="json"),
+            actor="runtime",
+        )
         # Backfill belief identity from repair action execution
         from bagel.agents.executor import backfill_belief_identity
         updated_belief, is_mismatch = backfill_belief_identity(target_belief, repair_action, self.static, workspace.root)
@@ -389,6 +420,7 @@ class BagelRuntime:
             fig.add_feedback(feedback)
             self._event(store, run_id, task.task_id, fig, EventType.FeedbackReceived, feedback.model_dump(mode="json"), actor="sandbox")
             self._event(store, run_id, task.task_id, fig, EventType.SignalQualityLabeled, {"feedback_id": feedback.feedback_id, "signal_quality": feedback.signal_quality}, actor="sandbox")
+            self._record_feedback_shift_metric(store, run_id, task, fig, metrics, prev_feedback, feedback)
             return feedback
 
         commit_hash = self.workspace_manager.commit_snapshot(workspace.root, f"bagel action {repair_action.action_id}")
@@ -399,7 +431,36 @@ class BagelRuntime:
         fig.add_feedback(feedback)
         self._event(store, run_id, task.task_id, fig, EventType.FeedbackReceived, feedback.model_dump(mode="json"), actor="sandbox")
         self._event(store, run_id, task.task_id, fig, EventType.SignalQualityLabeled, {"feedback_id": feedback.feedback_id, "signal_quality": feedback.signal_quality}, actor="sandbox")
+        self._record_feedback_shift_metric(store, run_id, task, fig, metrics, prev_feedback, feedback)
         return feedback
+
+    def _record_feedback_shift_metric(
+        self,
+        store: SQLiteEventStore,
+        run_id: str,
+        task: CodingTask,
+        fig: FIGStore,
+        metrics: dict[str, Any],
+        before: FeedbackNode,
+        after: FeedbackNode,
+    ) -> None:
+        ifs = estimate_interventional_feedback_shift([before], [after])
+        tvd = estimate_discrete_tvd([before], [after])
+        improve = estimate_improve([before], [after])
+        metrics["interventional_feedback_shift"] = max(metrics.get("interventional_feedback_shift", 0.0), ifs)
+        metrics["feedback_tvd"] = max(metrics.get("feedback_tvd", 0.0), tvd)
+        metrics["improve_score"] = max(metrics.get("improve_score", -1.0), improve)
+        if improve > self.config.revision.theta_regression:
+            metrics["improve_positive_rate"] = 1.0
+        self._event(
+            store,
+            run_id,
+            task.task_id,
+            fig,
+            EventType.FeedbackShiftEstimated,
+            {"ifs": ifs, "tvd": tvd, "improve": improve, "before": [before.feedback_id], "after": [after.feedback_id], "source": "repair_action"},
+            actor="runtime",
+        )
 
     def _mark_all_survived(self, store: SQLiteEventStore, run_id: str, task: CodingTask, fig: FIGStore, reason: str) -> None:
         """Mark all active beliefs as survived on success."""
@@ -417,10 +478,65 @@ class BagelRuntime:
             shadow_path = self.workspace_manager.create_shadow_workspace(workspace.root, parent_commit, action_id)
             self._event(store, run_id, task.task_id, fig, EventType.ActionRegenerated, {"action_id": action_id, "shadow_path": str(shadow_path), "parent_commit": parent_commit, "mode": "jit_regeneration_pending_probe"}, actor="safe_revision")
 
+    def _proxy_intervention_contract(
+        self,
+        belief: BeliefCommit,
+        action: ActionProposal,
+        task: CodingTask,
+        workspace: Workspace,
+    ) -> ProxyInterventionContract:
+        files = action.target_files or task.target_files
+        return ProxyInterventionContract(
+            original_belief=belief.belief_id,
+            mutated_belief=belief.claim,
+            mutation_purpose="repair",
+            mutation_operator="contract_refinement",
+            frozen_context=FrozenContext(
+                upstream_beliefs=belief.dependencies,
+                unrelated_actions=[
+                    item.action_id
+                    for item in getattr(self, "latest_fig", FIGStore()).actions()
+                    if belief.belief_id not in item.supported_by_beliefs
+                ][:10],
+                api_contracts=belief.valid_while,
+                workspace_snapshot=workspace.initial_commit,
+            ),
+            allowed_change_scope=AllowedChangeScope(
+                files=files,
+                symbols=[task.target_symbol] if task.target_symbol else [],
+                max_lines_changed=80 if self.config.runtime.profile == "performance_mode" else 40,
+                allow_test_changes=False,
+            ),
+            fidelity_proxy=1.0,
+            status="pending",
+        )
+
     def attribution_cycle(self, run_id: str, task: CodingTask, workspace: Workspace, store: SQLiteEventStore, fig: FIGStore, feedback: FeedbackNode, *, is_final_delivery: bool = False) -> dict[str, Any]:
         snapshot = freeze_graph(fig, workspace.run_dir / "graph_snapshots")
         store.persist_snapshot(snapshot.snapshot_id, run_id, task.task_id, fig.version, snapshot.path)
         self._event(store, run_id, task.task_id, fig, EventType.AttributionCycleStarted, {"snapshot_id": snapshot.snapshot_id, "feedback_id": feedback.feedback_id}, actor="runtime")
+        active_nodes = fig.graph.number_of_nodes()
+        frontier_size = len(fig.active_beliefs()) + len(fig.actions())
+        lazy_tier = 1
+        if feedback.result in {"failed", "error", "timeout"}:
+            lazy_tier = 2
+        if frontier_size > self.config.runtime.max_frontier_size or is_final_delivery:
+            lazy_tier = 3
+        self._event(
+            store,
+            run_id,
+            task.task_id,
+            fig,
+            EventType.LazyEvaluationTierSelected,
+            {
+                "tier": lazy_tier,
+                "profile": self.config.runtime.profile,
+                "active_node_count": active_nodes,
+                "frontier_size": frontier_size,
+                "max_frontier_size": self.config.runtime.max_frontier_size,
+            },
+            actor="runtime",
+        )
 
         omitted = self.static.extract_necessity(workspace.root, task.target_files, None, self.config.static_analysis.extract_necessity_max_new_beliefs)
         patch_diff = self.workspace_manager.final_diff(workspace.root, base_ref=workspace.initial_commit)
@@ -436,6 +552,10 @@ class BagelRuntime:
         )
         (workspace.shadow_graphs_dir / f"{shadow.snapshot_id}.json").write_text(shadow.model_dump_json(indent=2), encoding="utf-8")
         self._event(store, run_id, task.task_id, fig, EventType.ShadowGraphProjected, shadow.model_dump(mode="json"), actor="graph")
+        bridge = self._maybe_create_causal_bridge(feedback, fig)
+        if bridge:
+            fig.add_causal_bridge(bridge)
+            self._event(store, run_id, task.task_id, fig, EventType.CausalBridgeCreated, bridge.model_dump(mode="json"), actor="runtime")
         self._event(store, run_id, task.task_id, fig, EventType.AuditRequested, {"shadow_id": shadow.snapshot_id}, actor="runtime")
 
         # -- Determine trigger conditions for heterogeneous audit --
@@ -467,6 +587,8 @@ class BagelRuntime:
             self._event(store, run_id, task.task_id, fig, EventType.AuditCompleted, audit_result["adversarial"], actor="adversarial_auditor")
 
         matrix = self.evidence_builder.build(shadow, feedback)
+        if bridge:
+            matrix = matrix.model_copy(update={"bridge_scores": {bridge.to_belief: bridge.bridge_score or bridge.long_range_score}})
         matrix = self.evidence_builder.merge_auditor_cells(matrix, primary_audit)
         if triggered_adversarial and audit_result["adversarial"] is not None:
             matrix = self.evidence_builder.merge_auditor_cells(matrix, audit_result["adversarial"])
@@ -522,16 +644,39 @@ class BagelRuntime:
                 deduped = prioritized + remaining
                 probe_limit = max(probe_limit, len(prioritized))
             for probe in deduped[:probe_limit]:
+                if self.probe_degradation.should_skip(probe):
+                    self._event(
+                        store,
+                        run_id,
+                        task.task_id,
+                        fig,
+                        EventType.ProbeFamilyUndecidable,
+                        {"probe_id": probe.probe_id, "family": self.probe_degradation.family_key(probe), "action": "skipped"},
+                        actor="probe_engine",
+                    )
+                    continue
                 fig.add_probe(probe)
                 self._event(store, run_id, task.task_id, fig, EventType.ProbeProposed, probe.model_dump(mode="json"), actor="probe_engine")
                 sanity = self.probe_sanity.check(probe, workspace.root)
                 self._event(store, run_id, task.task_id, fig, EventType.ProbeSanityChecked, sanity.model_dump(mode="json"), actor="probe_sanity")
                 if sanity.accepted:
                     result = self._execute_probe_with_volatility(probe, workspace, task)
+                    degradation_state = self.probe_degradation.observe(probe, result.feedback)
+                    result = result.model_copy(update={"degradation_state": degradation_state})
                     fig.add_feedback(result.feedback)
                     probe_feedback.append(result.feedback)
                     self._event(store, run_id, task.task_id, fig, EventType.ProbeExecuted, result.model_dump(mode="json"), actor="probe_engine")
                     self._event(store, run_id, task.task_id, fig, EventType.SignalQualityLabeled, {"feedback_id": result.feedback.feedback_id, "signal_quality": result.feedback.signal_quality}, actor="probe_engine")
+                    if degradation_state == "undecidable_cluster":
+                        self._event(
+                            store,
+                            run_id,
+                            task.task_id,
+                            fig,
+                            EventType.ProbeFamilyUndecidable,
+                            {"probe_id": probe.probe_id, "family": self.probe_degradation.family_key(probe), "action": "freeze_conflict_cluster"},
+                            actor="probe_engine",
+                        )
                     if result.feedback.signal_quality == "noisy_signal" and result.feedback.volatility_index > 0:
                         self._event(store, run_id, task.task_id, fig, EventType.TiebreakerProbeInconclusive, {"probe_id": probe.probe_id, "volatility_index": result.feedback.volatility_index}, actor="probe_engine")
                         # Transition targeted beliefs to "noise_disturbance"
@@ -548,7 +693,18 @@ class BagelRuntime:
 
         # Re-evaluate with probe results
         if probe_feedback:
+            ifs = estimate_interventional_feedback_shift([feedback], probe_feedback)
+            tvd = estimate_discrete_tvd([feedback], probe_feedback)
+            improve = estimate_improve([feedback], probe_feedback)
+            self._event(store, run_id, task.task_id, fig, EventType.FeedbackShiftEstimated, {"ifs": ifs, "tvd": tvd, "improve": improve, "before": [feedback.feedback_id], "after": [item.feedback_id for item in probe_feedback]}, actor="runtime")
             matrix = self.evidence_builder.update_with_probe_results(matrix, probe_feedback)
+            shift_targets = decision.target_beliefs or matrix.candidate_beliefs
+            shift_scores = dict(matrix.shift_scores)
+            improve_scores = dict(matrix.improve_scores)
+            for belief_id in shift_targets:
+                shift_scores[belief_id] = max(shift_scores.get(belief_id, 0.0), ifs)
+                improve_scores[belief_id] = max(improve_scores.get(belief_id, -1.0), improve)
+            matrix = matrix.model_copy(update={"shift_scores": shift_scores, "improve_scores": improve_scores})
             self._event(store, run_id, task.task_id, fig, EventType.EvidenceMatrixBuilt, matrix.model_dump(mode="json"), actor="evidence_builder")
             decision = self.arbiter.decide(matrix, fig)
 
@@ -557,7 +713,7 @@ class BagelRuntime:
         decision = decision.model_copy(update={"safe_revision_required": not safe.is_safe})
         self._event(store, run_id, task.task_id, fig, EventType.ArbiterDecisionMade, decision.model_dump(mode="json"), actor="arbiter")
         self._event(store, run_id, task.task_id, fig, EventType.SafeRevisionChecked, safe.model_dump(mode="json"), actor="safe_revision")
-        self._event(store, run_id, task.task_id, fig, "BudgetPartitionUpdated", self.budget.snapshot(), actor="runtime")
+        self._event(store, run_id, task.task_id, fig, EventType.BudgetPartitionUpdated, self.budget.snapshot(), actor="runtime")
 
         # -- Handle stale beliefs and shadow worktrees from safe revision --
         if safe.stale_actions:
@@ -590,6 +746,9 @@ class BagelRuntime:
         total_probes = len(probe_feedback)
         valid = sum(1 for item in probe_feedback if item.signal_quality == "valid_signal")
         noisy = sum(1 for item in probe_feedback if item.signal_quality != "valid_signal")
+        mean_fidelity = 0.0
+        if matrix.cells:
+            mean_fidelity = sum(cell.fidelity_proxy for cell in matrix.cells) / len(matrix.cells)
         return {
             "matrix": matrix,
             "decision": decision,
@@ -598,8 +757,53 @@ class BagelRuntime:
                 "valid_probe_rate": valid / max(1, total_probes),
                 "noisy_probe_rate": noisy / max(1, total_probes),
                 "entropy_reduction": max(0.0, 1.0 - decision.entropy),
+                "interventional_feedback_shift": estimate_interventional_feedback_shift([feedback], probe_feedback) if probe_feedback else 0.0,
+                "feedback_tvd": estimate_discrete_tvd([feedback], probe_feedback) if probe_feedback else 0.0,
+                "improve_score": estimate_improve([feedback], probe_feedback) if probe_feedback else 0.0,
+                "valid_revision_rate": 1.0 if safe.is_safe else 0.0,
+                "unsafe_revision_rate": 0.0 if safe.is_safe else 1.0,
+                "fidelity_pass_rate": 1.0 if mean_fidelity >= self.config.revision.theta_fidelity else 0.0,
+                "improve_positive_rate": 1.0 if probe_feedback and estimate_improve([feedback], probe_feedback) > self.config.revision.theta_regression else 0.0,
             },
         }
+
+    def _maybe_create_causal_bridge(self, feedback: FeedbackNode, fig: FIGStore) -> CausalBridgeNode | None:
+        if feedback.result not in {"failed", "error", "timeout"}:
+            return None
+        touched = set(feedback.touched_files)
+        candidates: list[tuple[float, BeliefCommit, str, list[str]]] = []
+        for belief in fig.active_beliefs():
+            score = 0.0
+            evidence: list[str] = []
+            target = belief.identity.target_object.lower()
+            summary = feedback.observed_summary.lower()
+            if target and any(token in summary for token in target.replace("::", " ").replace("/", " ").split() if len(token) >= 4):
+                score += 0.4
+                evidence.append("contract_continuity")
+            for action in fig.downstream_actions(belief.belief_id):
+                action_files = set(action.target_files)
+                if touched and action_files & touched:
+                    score += 0.4
+                    evidence.append("same_modified_artifact")
+                if feedback.related_actions and action.action_id in feedback.related_actions:
+                    score += 0.2
+                    evidence.append("feedback_hits_downstream_action")
+            if score > 0:
+                bridge_type = "artifact_continuity" if "same_modified_artifact" in evidence else "contract_continuity"
+                candidates.append((min(1.0, score), belief, bridge_type, evidence))
+        if not candidates:
+            return None
+        weight, belief, bridge_type, evidence = max(candidates, key=lambda item: item[0])
+        return CausalBridgeNode(
+            from_feedback=feedback.feedback_id,
+            to_belief=belief.belief_id,
+            bridge_type=bridge_type,
+            evidence=evidence,
+            weight=weight,
+            long_range_score=weight,
+            bridge_score=weight,
+            freshness=1.0,
+        )
 
     def _materialize_action(self, action: ActionProposal, workspace: Workspace, belief: BeliefCommit) -> ActionProposal:
         fingerprint = self.static.materialize_action_fingerprint(workspace.root, action.target_files, action.patch) if action.patch else action.intent
@@ -659,6 +863,71 @@ class BagelRuntime:
 
         return {"omitted_belief_precision": round(precision, 4), "omitted_belief_recall": round(recall, 4)}
 
+    def _compute_attribution_success_metrics(
+        self,
+        task: CodingTask,
+        fig: FIGStore,
+        store: SQLiteEventStore,
+        run_id: str,
+    ) -> dict[str, Any]:
+        expected = str(task.metadata.get("expected_faulty_belief", "") or task.metadata.get("expected_faulty_belief_id", "")).strip()
+        if not expected:
+            return {
+                "attribution_top1_hit": None,
+                "precision_at_1": None,
+                "recall_at_1": None,
+                "mean_faulty_rank": None,
+            }
+        expected_tokens = {
+            token.lower()
+            for token in expected.replace("::", " ").replace("/", " ").replace("_", " ").split()
+            if len(token) >= 4
+        }
+        family = str(task.metadata.get("mechanism_family", "")).lower()
+        family_tokens = {
+            token for token in family.replace("_", " ").split() if len(token) >= 4
+        }
+        if family == "shape_broadcasting":
+            family_tokens |= {"shape", "broadcast", "batch", "row", "singleton", "empty"}
+        elif family == "dtype_promotion":
+            family_tokens |= {"dtype", "promotion", "float", "integer", "precision"}
+        elif family == "api_contract":
+            family_tokens |= {"contract", "api", "return", "schema"}
+        expected_tokens |= family_tokens
+        events = store.list_events(run_id)
+        decisions = [event.payload for event in events if event.event_type == "ArbiterDecisionMade"]
+        if not decisions:
+            return {
+                "attribution_top1_hit": 0.0,
+                "precision_at_1": 0.0,
+                "recall_at_1": 0.0,
+                "mean_faulty_rank": None,
+            }
+        ranked = decisions[-1].get("ranked_beliefs", [])
+        belief_payloads = {
+            data.get("payload", {}).get("belief_id"): data.get("payload", {})
+            for _, data in fig.graph.nodes(data=True)
+            if data.get("node_type") == "belief"
+        }
+        matching_rank: int | None = None
+        for index, row in enumerate(ranked, start=1):
+            belief_id = row.get("belief_id")
+            payload = belief_payloads.get(belief_id, {})
+            haystack = " ".join(
+                str(payload.get(key, ""))
+                for key in ("belief_id", "claim", "belief_type", "responsibility")
+            ).lower()
+            if belief_id == expected or (expected_tokens and any(token in haystack for token in expected_tokens)):
+                matching_rank = index
+                break
+        top1 = 1.0 if matching_rank == 1 else 0.0
+        return {
+            "attribution_top1_hit": top1,
+            "precision_at_1": top1,
+            "recall_at_1": top1,
+            "mean_faulty_rank": float(matching_rank) if matching_rank is not None else None,
+        }
+
     def _finalize(self, success: bool, run_id: str, task: CodingTask, workspace: Workspace, fig: FIGStore, store: SQLiteEventStore, metrics: dict[str, Any], started: float) -> TaskResult:
         metrics["wall_clock_time"] = time.time() - started
         metrics["final_success_rate"] = 1.0 if success else 0.0
@@ -673,9 +942,23 @@ class BagelRuntime:
         ob_metrics = self._compute_omitted_belief_metrics(fig, success)
         metrics["omitted_belief_precision"] = ob_metrics["omitted_belief_precision"]
         metrics["omitted_belief_recall"] = ob_metrics["omitted_belief_recall"]
+        graph_query_started = time.perf_counter()
+        active_beliefs = fig.active_beliefs()
+        active_actions = fig.actions()
+        for belief_item in active_beliefs[:5]:
+            fig.downstream_actions(belief_item.belief_id)
+        metrics["graph_query_latency"] = time.perf_counter() - graph_query_started
+        metrics["active_node_count"] = fig.graph.number_of_nodes()
+        metrics["frontier_size"] = len(active_beliefs) + len(active_actions)
+        metrics["fig_overhead_ratio"] = metrics["active_node_count"] / max(1, metrics.get("tool_call_count", 0))
+        metrics.update(self._compute_attribution_success_metrics(task, fig, store, run_id))
 
         if success:
             metrics["regression_breakage_rate"] = 0.0
+            condensed = fig.condense_stable_frontier(max_nodes=32)
+            if condensed:
+                metrics["condensed_nodes"] = len(condensed.source_nodes)
+                self._event(store, run_id, task.task_id, fig, EventType.CondensedSubgraphCreated, condensed.model_dump(mode="json"), actor="graph")
         else:
             feedbacks = []
             from bagel.schemas.feedback import FeedbackNode as _FB
@@ -896,7 +1179,7 @@ class BagelRuntime:
             self._model_cost_total += response.cost_usd
             self.budget.record(response.role, response.token_in + response.token_out)
             self._event(store, run_id, task_id, fig, EventType.ModelCallRecorded, payload, actor=actor)
-        self._event(store, run_id, task_id, fig, "BudgetPartitionUpdated", self.budget.snapshot(), actor="runtime")
+        self._event(store, run_id, task_id, fig, EventType.BudgetPartitionUpdated, self.budget.snapshot(), actor="runtime")
 
     def _write_reproducibility_inputs(self, workspace: Workspace, task: CodingTask) -> None:
         (workspace.run_dir / "prompts").mkdir(exist_ok=True)

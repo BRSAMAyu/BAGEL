@@ -16,6 +16,12 @@ class RuntimeConfig(StrictBaseModel):
     snapshot_isolation: bool = True
     runs_dir: Path = Path("runs")
     meta_budget_fraction: float = 0.10
+    profile: Literal["safe_mode", "performance_mode"] = "safe_mode"
+    max_active_beliefs: int = 64
+    max_active_actions: int = 96
+    max_frontier_size: int = 128
+    max_auditor_calls_per_cycle: int = 2
+    gamma_fig_warning_threshold: float = 1.0
 
 
 class ArbiterConfig(StrictBaseModel):
@@ -25,6 +31,13 @@ class ArbiterConfig(StrictBaseModel):
     temperature: float = 1.0
     alpha_survival: float = 0.5
     tau_conflict: float = 1.5
+    threshold_gate_low: float = 0.45
+    threshold_gate_high: float = 0.80
+    lambda_aggregate: float = 0.45
+    lambda_shift: float = 0.30
+    lambda_bridge: float = 0.20
+    lambda_diversity: float = 0.05
+    theta_attribution: float = 0.5
 
 
 class ProbeConfig(StrictBaseModel):
@@ -41,6 +54,12 @@ class RevisionConfig(StrictBaseModel):
     cascade_risk_threshold: float = 0.6
     lazy_stale_marking: bool = True
     use_shadow_worktree: bool = True
+    residual_risk_threshold: float = 0.5
+    verification_quality_default: float = 0.7
+    residual_risk_nu: float = 1.3
+    critical_uncovered_lambda: float = 0.25
+    theta_regression: float = 0.0
+    theta_fidelity: float = 0.6
 
 
 class StaticAnalysisConfig(StrictBaseModel):

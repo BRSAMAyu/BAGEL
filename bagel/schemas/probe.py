@@ -18,6 +18,9 @@ class ProbeProposal(StrictBaseModel):
         "unit_test", "property_test", "differential_test",
         "static_check", "trace_check", "minimal_reproducer",
         "coverage_probe",
+        "confirmatory_probe", "discriminative_probe", "tie_breaker_probe",
+        "exploratory_probe", "regression_probe", "bridge_probe",
+        "omitted_belief_probe",
     ] = "unit_test"
     expected_outcomes: dict[str, str]
     risk: Literal["low", "medium", "high"] = "low"
@@ -27,7 +30,7 @@ class ProbeProposal(StrictBaseModel):
 class ProbeSanityResult(StrictBaseModel):
     probe_id: str
     accepted: bool
-    status: Literal["accepted", "rejected", "unsafe", "noisy_risk"]
+    status: Literal["accepted", "rejected", "unsafe", "noisy_risk", "non_decidable"]
     reason: str
     deterministic_checks: dict[str, bool] = {}
     semantic_check: str | None = None
@@ -37,3 +40,4 @@ class ProbeResult(StrictBaseModel):
     probe: ProbeProposal
     feedback: FeedbackNode
     generated_files: list[str] = []
+    degradation_state: str | None = None

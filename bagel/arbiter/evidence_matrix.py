@@ -11,8 +11,12 @@ from bagel.schemas.feedback import FeedbackNode
 QUALITY_WEIGHT = {
     "valid_signal": 1.0,
     "noisy_signal": 0.2,
+    "flaky_signal": 0.2,
     "environment_error": 0.0,
     "insufficient_signal": 0.0,
+    "timeout": 0.0,
+    "timeout_sut": 0.7,
+    "timeout_infra": 0.0,
 }
 
 CORE_EVIDENCE_TYPES = {"direct_contradiction", "probe_direct_contradiction"}
@@ -89,7 +93,7 @@ class EvidenceMatrixBuilder:
                 belief_id = belief.belief_id
                 if belief_id not in candidate_ids:
                     continue
-                value, role, rationale = self._classify(belief, feedback)
+                value, role, subtype, relevance, anchor, cascade, rationale = self._classify(belief, feedback)
                 cells.append(
                     EvidenceCell(
                         belief_id=belief_id,
@@ -99,6 +103,10 @@ class EvidenceMatrixBuilder:
                         rationale=rationale,
                         auditor_id=auditor_id,
                         signal_role=role,
+                        evidence_subtype=subtype,
+                        relevance=relevance,
+                        anchor=anchor,
+                        cascade_suspected=cascade,
                     )
                 )
         return EvidenceMatrix(candidate_beliefs=candidate_ids, signals=[feedback.feedback_id], cells=cells, ignored_signals=ignored)
@@ -117,17 +125,33 @@ class EvidenceMatrixBuilder:
                 if feedback.result == "failed":
                     value = 1
                     role = "core_contradiction"
+                    subtype = "claim_falsifying"
                     rationale = "Probe failed, so the targeted invariant remains contradicted."
                 elif feedback.result == "passed":
                     value = -1
                     role = "survival"
+                    subtype = "survival_supporting"
                     rationale = "Probe passed, so the targeted invariant survived this falsification attempt."
                 else:
                     value = 0
                     role = "noise"
+                    subtype = "relevance_only"
                     rationale = "Probe did not produce a discriminative signal."
                 evidence_type = "probe_direct_contradiction" if role == "core_contradiction" else role
-                cells.append(EvidenceCell(belief_id=belief_id, signal_id=feedback.feedback_id, value=value, weight=weight, rationale=f"{rationale} evidence_type={evidence_type}", auditor_id="probe_engine", signal_role=role))
+                cells.append(
+                    EvidenceCell(
+                        belief_id=belief_id,
+                        signal_id=feedback.feedback_id,
+                        value=value,
+                        weight=weight,
+                        rationale=f"{rationale} evidence_type={evidence_type}",
+                        auditor_id="probe_engine",
+                        signal_role=role,
+                        evidence_subtype=subtype,
+                        relevance=1.0 if value else 0.2,
+                        anchor=feedback.raw_output_ref or feedback.feedback_id,
+                    )
+                )
         return matrix.model_copy(update={"signals": signals, "cells": cells, "ignored_signals": ignored})
 
     def merge_auditor_cells(self, matrix: EvidenceMatrix, auditor_payload: Any) -> EvidenceMatrix:
@@ -147,21 +171,30 @@ class EvidenceMatrixBuilder:
                 signals.append(cell.signal_id)
         return matrix.model_copy(update={"signals": signals, "cells": cells})
 
-    def _classify(self, belief: Any, feedback: FeedbackNode) -> tuple[int, str, str]:
+    def _classify(self, belief: Any, feedback: FeedbackNode) -> tuple[int, str, str, float, str | None, bool, str]:
         claim = str(belief.claim).lower() if hasattr(belief, "claim") else str(belief.get("claim", "")).lower()
         identity = belief.identity if hasattr(belief, "identity") else belief.get("identity", {})
         target = str(identity.get("target_object", "") if isinstance(identity, dict) else "").lower()
         summary = feedback.observed_summary.lower()
-        related = any(token and token in summary for token in _tokens(claim + " " + target))
+        tokens = _tokens(claim + " " + target)
+        matched = {token for token in tokens if token and token in summary}
+        relevance = _relevance(len(matched), len(tokens), bool(feedback.related_actions))
+        related = relevance >= 0.45
+        anchor = feedback.raw_output_ref or feedback.feedback_id
+        cascade = _looks_cascaded(summary, feedback)
         if feedback.result == "failed":
+            if _implementation_failure(summary):
+                return 1, "irrelevant", "implementation_ambiguous", min(relevance, 0.4), anchor, True, "Failing feedback is patch/application ambiguous, so it cannot hard-falsify the claim."
             if related or not target:
-                return 1, "core_contradiction", "Failing executable feedback directly contradicts the belief target or claim. evidence_type=direct_contradiction"
-            return 0, "irrelevant", "Failing feedback does not directly target this belief."
+                subtype = "action_effect_falsifying" if feedback.related_actions and len(matched) <= 1 else "claim_falsifying"
+                role = "core_contradiction" if subtype == "claim_falsifying" and not cascade else "tie_breaker"
+                return 1, role, subtype, max(relevance, 0.7), anchor, cascade, "Failing executable feedback contradicts a claim/action effect with structural anchor."
+            return 0, "irrelevant", "relevance_only", relevance, anchor, cascade, "Failing feedback does not directly target this belief."
         if feedback.result == "passed":
             if related:
-                return -1, "survival", "Directly related executable feedback passed."
-            return 0, "irrelevant", "Unrelated passing feedback is not treated as survival evidence."
-        return 0, "noise", "Feedback is not a valid discriminative signal."
+                return -1, "survival", "survival_supporting", max(relevance, 0.7), anchor, False, "Directly related executable feedback passed."
+            return 0, "irrelevant", "relevance_only", relevance, anchor, False, "Unrelated passing feedback is not treated as survival evidence."
+        return 0, "noise", "relevance_only", relevance, anchor, False, "Feedback is not a valid discriminative signal."
 
 
 def _tokens(text: str) -> set[str]:
@@ -170,4 +203,25 @@ def _tokens(text: str) -> set[str]:
 
 
 def signal_weight(feedback: FeedbackNode) -> float:
-    return QUALITY_WEIGHT[feedback.signal_quality] * max(0.0, 1.0 - feedback.volatility_index)
+    return QUALITY_WEIGHT.get(feedback.signal_quality, 0.0) * max(0.0, 1.0 - feedback.volatility_index)
+
+
+def _relevance(matched: int, total: int, related_action: bool) -> float:
+    base = 0.15 if related_action else 0.0
+    if total <= 0:
+        return 0.5 if related_action else 0.0
+    return min(1.0, base + matched / max(1, min(total, 6)))
+
+
+def _looks_cascaded(summary: str, feedback: FeedbackNode) -> bool:
+    if len(feedback.failure_units) >= 4:
+        roots = {unit.split("::", 1)[0] for unit in feedback.failure_units}
+        if len(roots) == 1:
+            return True
+    cascade_terms = ("downstream", "teardown", "collection", "many failures", "cascading")
+    return any(term in summary for term in cascade_terms)
+
+
+def _implementation_failure(summary: str) -> bool:
+    terms = ("patch failed", "hunk failed", "syntaxerror", "indentationerror", "importerror")
+    return any(term in summary for term in terms)

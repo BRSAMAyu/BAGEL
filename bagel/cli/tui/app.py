@@ -8,11 +8,10 @@ from textual.screen import Screen
 from textual.widgets import Header, Footer, Static, Button
 from textual.containers import Container
 
-from bagel.config.loader import load_config
-from bagel.runtime import BagelRuntime
 from bagel.cli.chat.session import SessionStore, Session
 from bagel.cli.chat.permissions import PermissionManager, PermissionMode
 from bagel.cli.config.settings import ConfigSubsystem
+from bagel.cli.runtime_factory import build_cli_runtime
 from bagel.cli.tui.css import SCREEN_CSS
 
 
@@ -68,14 +67,9 @@ class BagelTUIApp(App):
     ) -> None:
         super().__init__()
         self.cfg_sub = ConfigSubsystem()
-        self.cfg = self.cfg_sub.load_config()
-        if model_name:
-            if "executor" in self.cfg.models:
-                self.cfg.models["executor"].model = model_name
-                self.cfg.models["executor"].enabled = True
 
         self.perm_manager = PermissionManager(PermissionMode(mode))
-        self.runtime = BagelRuntime(self.cfg, self.perm_manager)
+        self.cfg, self.runtime = build_cli_runtime(model_name=model_name, permission_manager=self.perm_manager)
         self.session_store = SessionStore()
 
         # Session is created in on_mount after screen push to avoid

@@ -101,15 +101,14 @@ class TestNecessityCandidate:
 
 
 # ---------------------------------------------------------------------------
-# ModelCredibilityProfile
-# ---------------------------------------------------------------------------
-
 class TestModelCredibilityProfile:
-    def test_zero_attributions_gives_weight_one(self):
+    def test_zero_attributions_gives_prior_or_clipped_weight(self):
         profile = ModelCredibilityProfile(model_id="m1", task_type="bug_fix")
         assert profile.confirmed_attributions == 0
         assert profile.rejected_attributions == 0
-        assert profile.credibility_weight == 1.0
+        # Under v1.2 Beta-Bernoulli: raw = (0 + 1) / (0 + 2) = 0.5
+        # Clipped to [rho_min, rho_max] = [0.2, 0.8] -> 0.5
+        assert profile.credibility_weight == 0.5
 
     def test_credibility_weight_computation(self):
         profile = ModelCredibilityProfile(
@@ -118,8 +117,8 @@ class TestModelCredibilityProfile:
             confirmed_attributions=8,
             rejected_attributions=2,
         )
-        # total = 10, weight = 8/10 = 0.8
-        assert profile.credibility_weight == 0.8
+        # total = 10 >= 5 (unclipped), weight = (8 + 1) / (10 + 2) = 9/12 = 0.75
+        assert abs(profile.credibility_weight - 0.75) < 1e-9
 
     def test_credibility_weight_all_confirmed(self):
         profile = ModelCredibilityProfile(
@@ -128,7 +127,8 @@ class TestModelCredibilityProfile:
             confirmed_attributions=5,
             rejected_attributions=0,
         )
-        assert profile.credibility_weight == 1.0
+        # total = 5 >= 5 (unclipped), weight = (5 + 1) / (5 + 2) = 6/7 = 0.857142857
+        assert abs(profile.credibility_weight - (6 / 7)) < 1e-9
 
     def test_credibility_weight_all_rejected(self):
         profile = ModelCredibilityProfile(
@@ -137,7 +137,8 @@ class TestModelCredibilityProfile:
             confirmed_attributions=0,
             rejected_attributions=5,
         )
-        assert profile.credibility_weight == 0.0
+        # total = 5 >= 5 (unclipped), weight = (0 + 1) / (5 + 2) = 1/7 = 0.142857142
+        assert abs(profile.credibility_weight - (1 / 7)) < 1e-9
 
     def test_credibility_weight_half(self):
         profile = ModelCredibilityProfile(
@@ -146,7 +147,27 @@ class TestModelCredibilityProfile:
             confirmed_attributions=3,
             rejected_attributions=3,
         )
+        # total = 6 >= 5, weight = (3 + 1) / (6 + 2) = 4/8 = 0.5
         assert abs(profile.credibility_weight - 0.5) < 1e-9
+
+    def test_credibility_clipping_low_samples(self):
+        # confirmed=4, rejected=0 (samples = 4 < 5) -> raw = 5/6 = 0.8333 -> clipped to rho_max = 0.8
+        profile = ModelCredibilityProfile(
+            model_id="m1",
+            task_type="bug_fix",
+            confirmed_attributions=4,
+            rejected_attributions=0,
+        )
+        assert profile.credibility_weight == 0.8
+
+        # confirmed=0, rejected=4 (samples = 4 < 5) -> raw = 1/6 = 0.1667 -> clipped to rho_min = 0.2
+        profile2 = ModelCredibilityProfile(
+            model_id="m1",
+            task_type="bug_fix",
+            confirmed_attributions=0,
+            rejected_attributions=4,
+        )
+        assert profile2.credibility_weight == 0.2
 
 
 # ---------------------------------------------------------------------------

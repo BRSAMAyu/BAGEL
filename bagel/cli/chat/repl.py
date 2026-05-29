@@ -14,13 +14,12 @@ from rich.box import ROUNDED, DOUBLE
 from rich.live import Live
 from rich.spinner import Spinner
 
-from bagel.config.loader import load_config
-from bagel.runtime import BagelRuntime
 from bagel.schemas.task import CodingTask
 from bagel.cli.chat.session import Session, SessionStore, ChatMessageItem
 from bagel.cli.chat.permissions import PermissionManager, PermissionMode
 from bagel.cli.chat.commands import SlashCommandRegistry, setup_default_commands
 from bagel.cli.config.settings import ConfigSubsystem
+from bagel.cli.runtime_factory import build_cli_runtime
 from bagel.cli.display.widgets import (
     BeliefCardRenderer,
     EvidenceTableRenderer,
@@ -80,16 +79,9 @@ class REPLChatApp:
     def __init__(self, model_name: str | None = None, mode: str = "build") -> None:
         self.console = Console()
         self.cfg_sub = ConfigSubsystem()
-        self.cfg = load_config(None)
-
-        # Override model name if requested
-        if model_name:
-            if "executor" in self.cfg.models:
-                self.cfg.models["executor"].model = model_name
-                self.cfg.models["executor"].enabled = True
 
         self.perm_manager = PermissionManager(PermissionMode(mode))
-        self.runtime = BagelRuntime(self.cfg, self.perm_manager)
+        self.cfg, self.runtime = build_cli_runtime(model_name=model_name, permission_manager=self.perm_manager)
         self.session_store = SessionStore()
 
         # Reconstruct session or create new
