@@ -24,6 +24,7 @@ from bagel.graph.shadow_projector import ShadowGraphProjector
 from bagel.graph.snapshots import freeze_graph
 from bagel.models.gateway import ModelGateway
 from bagel.models.prompts import prompt_registry_snapshot
+from bagel.models.router import LazyTierMetrics, ModelRouter, select_lazy_tier
 from bagel.probe.engine import ProbeEngine
 from bagel.probe.degradation import ProbeDegradationTracker
 from bagel.probe.sanity import ProbeSanityChecker
@@ -85,6 +86,8 @@ class BagelRuntime:
         self._model_cost_total = 0.0
         self.budget = TokenBudgetPartition(max_tokens=self.config.runtime.max_tokens, meta_budget_fraction=self.config.runtime.meta_budget_fraction)
         self.event_callback: Callable[[str, dict[str, Any], str | None], None] | None = None
+        self.model_router = ModelRouter(self.config)
+        self.lazy_tier_metrics = LazyTierMetrics()
 
     def run_task(self, task: CodingTask) -> TaskResult:
         run_id = new_id("run")
@@ -617,11 +620,17 @@ class BagelRuntime:
         self._event(store, run_id, task.task_id, fig, EventType.AttributionCycleStarted, {"snapshot_id": snapshot.snapshot_id, "feedback_id": feedback.feedback_id}, actor="runtime")
         active_nodes = fig.graph.number_of_nodes()
         frontier_size = len(fig.active_beliefs()) + len(fig.actions())
-        lazy_tier = 1
-        if feedback.result in {"failed", "error", "timeout"}:
-            lazy_tier = 2
-        if frontier_size > self.config.runtime.max_frontier_size or is_final_delivery:
-            lazy_tier = 3
+        entropy = 0.0  # Entropy computed later in attribution cycle; use 0 at tier selection
+        lazy_tier = select_lazy_tier(
+            feedback_result=feedback.result,
+            frontier_size=frontier_size,
+            max_frontier=self.config.runtime.max_frontier_size,
+            is_final_delivery=is_final_delivery,
+            entropy=entropy,
+            entropy_threshold=self.config.arbiter.entropy_threshold,
+            meta_budget_remaining=not self.budget.meta_budget_exhausted,
+        )
+        self.lazy_tier_metrics.record_activation(lazy_tier)
         self._event(
             store,
             run_id,
@@ -1092,6 +1101,9 @@ class BagelRuntime:
         metrics["active_node_count"] = fig.graph.number_of_nodes()
         metrics["frontier_size"] = len(active_beliefs) + len(active_actions)
         metrics["fig_overhead_ratio"] = metrics["active_node_count"] / max(1, metrics.get("tool_call_count", 0))
+        metrics["gamma_fig"] = self.lazy_tier_metrics.gamma_fig_estimate(metrics.get("tool_call_count", 1))
+        metrics["lazy_tier_activations"] = self.lazy_tier_metrics.to_dict()
+        metrics["routing_log"] = self.model_router.log.to_json()
         metrics.update(self._compute_attribution_success_metrics(task, fig, store, run_id))
 
         if success:
