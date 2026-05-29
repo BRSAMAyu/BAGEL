@@ -1,0 +1,68 @@
+# Diagnostic benchmark suite (all 490 tasks)
+suite_id: diagnostic_all
+description: Full diagnostic benchmark suite (490 tasks) for pipeline validation
+
+sources:
+  - name: synthetic_100
+    format: diagnostic_jsonl
+    path: synthetic_100
+    defaults:
+      test_command: "python -m pytest -xvs"
+      repo_path: "."
+      seed: 42
+    limit: 100
+  - name: injection_100
+    format: diagnostic_jsonl
+    path: injection_100
+    defaults:
+      test_command: "python -m pytest -xvs"
+      repo_path: "."
+      seed: 42
+    limit: 100
+  - name: replay_50
+    format: diagnostic_jsonl
+    path: replay_50
+    defaults:
+      test_command: "python -m pytest -xvs"
+      repo_path: "."
+      seed: 42
+    limit: 50
+  - name: negative_control_100
+    format: diagnostic_jsonl
+    path: negative_control_100
+    defaults:
+      test_command: "python -m pytest -xvs"
+      repo_path: "."
+      seed: 42
+    limit: 100
+  - name: delayed_feedback_60
+    format: diagnostic_jsonl
+    path: delayed_feedback_60
+    defaults:
+      test_command: "python -m pytest -xvs"
+      repo_path: "."
+      seed: 42
+    limit: 60
+  - name: non_decidable_50
+    format: diagnostic_jsonl
+    path: non_decidable_50
+    defaults:
+      test_command: "python -m pytest -xvs"
+      repo_path: "."
+      seed: 42
+    limit: 50
+  - name: hidden_test_30
+    format: diagnostic_jsonl
+    path: hidden_test_30
+    defaults:
+      test_command: "python -m pytest -xvs"
+      repo_path: "."
+      seed: 42
+    limit: 30
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+
+output: runs/diagnostic_report.json

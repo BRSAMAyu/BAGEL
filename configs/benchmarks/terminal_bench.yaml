@@ -1,0 +1,21 @@
+# Terminal-Bench 2.0 benchmark suite
+suite_id: terminal_bench
+description: Terminal-Bench 2.0 — multi-turn terminal interaction tasks
+
+sources:
+  - name: terminal_bench
+    format: bagel_jsonl
+    path: data/terminal_bench.jsonl
+    defaults:
+      test_command: "./run_tests.sh"
+      repo_path: "."
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+
+output: runs/terminal_bench_report.json

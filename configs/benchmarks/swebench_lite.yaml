@@ -1,0 +1,28 @@
+# SWE-bench Lite benchmark suite
+suite_id: swebench_lite
+description: SWE-bench Lite (300 tasks) — software engineering bug fixes
+
+sources:
+  - name: swebench_lite
+    format: swebench_lite_jsonl
+    path: data/swebench_lite.jsonl
+    defaults:
+      test_command: "python -m pytest -xvs"
+      repo_path: "."
+    limit: 300
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+  - name: react
+    kind: react
+    budget_iterations: 3
+  - name: reflexion
+    kind: reflexion
+    budget_iterations: 3
+
+output: runs/swebench_lite_report.json

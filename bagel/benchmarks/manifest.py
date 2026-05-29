@@ -22,6 +22,7 @@ class BenchmarkTaskSource(StrictBaseModel):
         "swebench_live_jsonl",
         "devbench_json",
         "webarena_json",
+        "diagnostic_jsonl",
     ] = "bagel_json"
     path: Path
     limit: int | None = None
@@ -77,6 +78,12 @@ def _load_source(source: BenchmarkTaskSource, base_dir: Path) -> list[CodingTask
     if source.format == "webarena_json":
         from bagel.benchmarks.loaders.webarena import load_webarena
         return load_webarena(source_path, source.defaults, source.limit)
+    if source.format == "diagnostic_jsonl":
+        from bagel.benchmarks.diagnostic.generator import generate_diagnostic_suite
+        return generate_diagnostic_suite(
+            suite_names=[source.path.stem] if source.path.stem != "all" else None,
+            seed=source.defaults.get("seed", 42),
+        )
     raise ValueError(f"unsupported benchmark source format: {source.format}")
 
 
