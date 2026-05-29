@@ -1,0 +1,172 @@
+{
+  "tasks": [
+    {
+      "task_id": "django_distinct_001",
+      "name": "SWE-bench: Django distinct count bug",
+      "repo_path": "examples/swebench_tasks/django_distinct_001/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix distinct count: use set instead of list for O(1) lookups.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "swebench_pilot",
+        "source": "swebench_inspired",
+        "mechanism_family": "django",
+        "expected_faulty_belief": "List membership check is efficient enough for any input size.",
+        "safe_revision": true,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,8 +1,8 @@\n def target(items, key=None):\n     \"\"\"Return count of distinct items, optionally using a key function.\"\"\"\n-    seen = []\n+    seen = set()\n     for item in items:\n         k = key(item) if key else item\n         if k not in seen:\n-            seen.append(k)\n+            seen.add(k)\n     return len(seen)\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,8 +1,8 @@\n def target(items, key=None):\n     \"\"\"Return count of distinct items, optionally using a key function.\"\"\"\n-    seen = []\n+    seen = set()\n     for item in items:\n         k = key(item) if key else item\n         if k not in seen:\n-            seen.append(k)\n+            seen.add(k)\n     return len(seen)\n"
+      }
+    },
+    {
+      "task_id": "flask_route_001",
+      "name": "SWE-bench: Flask route trailing slash normalization",
+      "repo_path": "examples/swebench_tasks/flask_route_001/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix route matching: trailing slashes should be normalized for matching.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "swebench_pilot",
+        "source": "swebench_inspired",
+        "mechanism_family": "flask",
+        "expected_faulty_belief": "Route paths are always exact string matches.",
+        "safe_revision": true,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,6 +1,7 @@\n def target(routes, path):\n     \"\"\"Match a request path against registered routes.\"\"\"\n     for route in routes:\n-        if path == route:\n+        normalized = path.rstrip('/') or '/'\n+        if normalized == (route.rstrip('/') or '/'):\n             return route\n     return None\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,6 +1,7 @@\n def target(routes, path):\n     \"\"\"Match a request path against registered routes.\"\"\"\n     for route in routes:\n-        if path == route:\n+        normalized = path.rstrip('/') or '/'\n+        if normalized == (route.rstrip('/') or '/'):\n             return route\n     return None\n"
+      }
+    },
+    {
+      "task_id": "requests_cookie_001",
+      "name": "SWE-bench: Requests cookie setdefault",
+      "repo_path": "examples/swebench_tasks/requests_cookie_001/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix CookieJar.setdefault: should return existing value, not the default.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "swebench_pilot",
+        "source": "swebench_inspired",
+        "mechanism_family": "requests",
+        "expected_faulty_belief": "setdefault should always return the default value.",
+        "safe_revision": true,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -11,4 +11,4 @@\n     def setdefault(self, name, default=None):\n         if name not in self._cookies:\n             self._cookies[name] = default\n-        return default\n+        return self._cookies[name]\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -11,4 +11,4 @@\n     def setdefault(self, name, default=None):\n         if name not in self._cookies:\n             self._cookies[name] = default\n-        return default\n+        return self._cookies[name]\n"
+      }
+    },
+    {
+      "task_id": "sympy_numeric_001",
+      "name": "SWE-bench: SymPy is_zero check",
+      "repo_path": "examples/swebench_tasks/sympy_numeric_001/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix is_zero check: should use tolerance for floating-point comparison.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "swebench_pilot",
+        "source": "swebench_inspired",
+        "mechanism_family": "sympy",
+        "expected_faulty_belief": "Exact equality (==) works for floating-point zero.",
+        "safe_revision": true,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -2,6 +2,6 @@\n     \"\"\"Return indices of values that are effectively zero (within tolerance).\"\"\"\n     result = []\n     for i, v in enumerate(values):\n-        if v == 0:\n+        if abs(v) < 1e-10:\n             result.append(i)\n     return result\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -2,6 +2,6 @@\n     \"\"\"Return indices of values that are effectively zero (within tolerance).\"\"\"\n     result = []\n     for i, v in enumerate(values):\n-        if v == 0:\n+        if abs(v) < 1e-10:\n             result.append(i)\n     return result\n"
+      }
+    },
+    {
+      "task_id": "sklearn_params_001",
+      "name": "SWE-bench: sklearn validate parameter type",
+      "repo_path": "examples/swebench_tasks/sklearn_params_001/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix param validation: isinstance should be used instead of type() for subclass support.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "swebench_pilot",
+        "source": "swebench_inspired",
+        "mechanism_family": "sklearn",
+        "expected_faulty_belief": "type() check handles subclasses correctly.",
+        "safe_revision": true,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -2,6 +2,6 @@\n     \"\"\"Validate that all params have values matching allowed types.\"\"\"\n     errors = []\n     for key, value in params.items():\n-        if type(value) not in allowed_types:\n+        if not isinstance(value, tuple(allowed_types)):\n             errors.append(f\"{key}: expected {allowed_types}, got {type(value).__name__}\")\n     return errors\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -2,6 +2,6 @@\n     \"\"\"Validate that all params have values matching allowed types.\"\"\"\n     errors = []\n     for key, value in params.items():\n-        if type(value) not in allowed_types:\n+        if not isinstance(value, tuple(allowed_types)):\n             errors.append(f\"{key}: expected {allowed_types}, got {type(value).__name__}\")\n     return errors\n"
+      }
+    },
+    {
+      "task_id": "mpl_ticks_001",
+      "name": "SWE-bench: matplotlib tick label formatting",
+      "repo_path": "examples/swebench_tasks/mpl_ticks_001/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix tick label formatting: strip unnecessary trailing zeros.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "swebench_pilot",
+        "source": "swebench_inspired",
+        "mechanism_family": "matplotlib",
+        "expected_faulty_belief": "f-string formatting produces the most readable tick labels.",
+        "safe_revision": true,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -3,5 +3,9 @@\n     result = []\n     for v in values:\n         formatted = f\"{v:.{decimals}f}\"\n+        if '.' in formatted:\n+            formatted = formatted.rstrip('0')\n+            if formatted.endswith('.'):\n+                formatted += '0'\n         result.append(formatted)\n     return result\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -3,5 +3,9 @@\n     result = []\n     for v in values:\n         formatted = f\"{v:.{decimals}f}\"\n+        if '.' in formatted:\n+            formatted = formatted.rstrip('0')\n+            if formatted.endswith('.'):\n+                formatted += '0'\n         result.append(formatted)\n     return result\n"
+      }
+    },
+    {
+      "task_id": "django_datetime_001",
+      "name": "SWE-bench: Django parse_datetime None handling",
+      "repo_path": "examples/swebench_tasks/django_datetime_001/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix datetime parser: None values in input list should be skipped.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "swebench_pilot",
+        "source": "swebench_inspired",
+        "mechanism_family": "django",
+        "expected_faulty_belief": "All items in the list are valid datetime strings.",
+        "safe_revision": true,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -2,6 +2,8 @@\n     \"\"\"Parse a list of ISO datetime strings. Return list of parsed dicts.\"\"\"\n     result = []\n     for s in date_strings:\n+        if s is None:\n+            continue\n         parts = s.split(\"T\")\n         date_part = parts[0]\n         time_part = parts[1] if len(parts) > 1 else \"00:00\"\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -2,6 +2,8 @@\n     \"\"\"Parse a list of ISO datetime strings. Return list of parsed dicts.\"\"\"\n     result = []\n     for s in date_strings:\n+        if s is None:\n+            continue\n         parts = s.split(\"T\")\n         date_part = parts[0]\n         time_part = parts[1] if len(parts) > 1 else \"00:00\"\n"
+      }
+    },
+    {
+      "task_id": "flask_json_001",
+      "name": "SWE-bench: Flask JSON response header",
+      "repo_path": "examples/swebench_tasks/flask_json_001/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Fix JSON response: Content-Type should be application/json, not text/html.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "split": "swebench_pilot",
+        "source": "swebench_inspired",
+        "mechanism_family": "flask",
+        "expected_faulty_belief": "Default content type for API responses is text/html.",
+        "safe_revision": true,
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -2,5 +2,5 @@\n     \"\"\"Create a JSON response tuple (body, status, headers).\"\"\"\n     import json\n     body = json.dumps(data)\n-    headers = {\"Content-Type\": \"text/html\"}\n+    headers = {\"Content-Type\": \"application/json\"}\n     return (body, status, headers)\n",
+        "baseline_naive_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -2,5 +2,5 @@\n     \"\"\"Create a JSON response tuple (body, status, headers).\"\"\"\n     import json\n     body = json.dumps(data)\n-    headers = {\"Content-Type\": \"text/html\"}\n+    headers = {\"Content-Type\": \"application/json\"}\n     return (body, status, headers)\n"
+      }
+    }
+  ]
+}

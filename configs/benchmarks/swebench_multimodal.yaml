@@ -1,0 +1,14 @@
+suite_id: swebench_multimodal
+description: SWE-bench Multimodal -- 619 tasks with visual bug reports
+sources:
+  - name: swebench_multimodal_full
+    format: swebench_multimodal_jsonl
+    path: ../../benchmarks/swebench_multimodal/tasks.jsonl
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 5
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+output: runs/swebench_multimodal_report.json

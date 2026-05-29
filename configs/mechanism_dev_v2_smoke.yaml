@@ -1,0 +1,33 @@
+suite_id: mechanism_dev_v2_smoke
+description: >
+  Dev-only smoke subset for controlled mechanism Dev v2. Used to check that
+  harder tasks break weak baselines before running the full matrix.
+
+sources:
+  - name: mechanism_dev_v2
+    format: bagel_json
+    path: ../examples/mechanism_dev_v2_suite.json
+    limit: 6
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+  - name: best_of_n_verifier
+    kind: best_of_n_verifier
+    budget_iterations: 3
+    n: 2
+  - name: bagel_no_probe
+    kind: bagel_no_probe
+    budget_iterations: 3
+  - name: bagel_no_safe_revision
+    kind: bagel_no_safe_revision
+    budget_iterations: 3
+  - name: bagel_linear_evidence
+    kind: bagel_linear_evidence
+    budget_iterations: 3
+
+output: runs/mechanism_dev_v2_smoke_report.json

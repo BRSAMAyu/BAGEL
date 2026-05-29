@@ -317,7 +317,7 @@ def project_fig_slice_for_executor(
     all_actions = fig.actions()
 
     # Priority 1: Challenged beliefs.
-    challenged = [b for b in all_beliefs if b.lifecycle_state == "challenged"]
+    challenged = [b for b in all_beliefs if b.lifecycle_state in {"challenged", "noise_disturbance"}]
     if challenged:
         summary_parts.append("CHALLENGED BELIEFS:")
         for b in challenged[:5]:
@@ -358,7 +358,7 @@ def project_fig_slice_for_executor(
             feedback_count += 1
 
     # Priority 4: Attribution cycle candidates (attributed beliefs).
-    attributed = [b for b in all_beliefs if b.lifecycle_state == "attributed"]
+    attributed = [b for b in all_beliefs if b.lifecycle_state in {"attributed", "revised"}]
     if attributed and belief_count < max_beliefs:
         summary_parts.append("\nATTRIBUTION CANDIDATES:")
         for b in attributed[:5]:

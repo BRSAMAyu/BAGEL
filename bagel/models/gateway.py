@@ -1,17 +1,27 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import random
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar
 
 from pydantic import Field, TypeAdapter
 
 from bagel.config.loader import ModelRoleConfig
 from bagel.core.hashing import sha256_json, sha256_text
+from bagel.models.cost_guard import CostAction, CostExceededError, CostGuard
+from bagel.models.provider_capabilities import supports_native_tool_use
+from bagel.models.tool_call_adapter import ToolCallAdapter
 from bagel.schemas.base import StrictBaseModel, canonical_json
+from bagel.utils.token_counter import count_tokens
+
+logger = logging.getLogger(__name__)
 
 
 ModelRole = Literal["executor", "primary_auditor", "adversarial_auditor", "summarizer", "report_writer"]
@@ -21,10 +31,10 @@ T = TypeVar("T")
 # Pricing table (USD per million tokens, approximate 2025-2026)
 # ---------------------------------------------------------------------------
 PRICING_TABLE: dict[str, dict[str, float]] = {
-    "claude-sonnet-4-6": {"input": 3.0, "output": 15.0},
-    "claude-opus-4-7": {"input": 15.0, "output": 75.0},
-    "claude-haiku-4-5": {"input": 0.80, "output": 4.0},
-    "gpt-4o": {"input": 2.5, "output": 10.0},
+    "claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "cached_input": 0.30},
+    "claude-opus-4-7": {"input": 15.0, "output": 75.0, "cached_input": 1.50},
+    "claude-haiku-4-5": {"input": 0.80, "output": 4.0, "cached_input": 0.08},
+    "gpt-4o": {"input": 2.5, "output": 10.0, "cached_input": 1.25},
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},
     "deepseek-chat": {"input": 0.14, "output": 0.28},
     "MiniMax-M2.7": {"input": 0.1, "output": 0.1},
@@ -33,10 +43,83 @@ PRICING_TABLE: dict[str, dict[str, float]] = {
 }
 
 
-def calculate_cost(model_id: str, token_in: int, token_out: int) -> float:
-    """Calculate USD cost for a model call."""
-    pricing = PRICING_TABLE.get(model_id, {"input": 1.0, "output": 5.0})
-    return (token_in / 1_000_000 * pricing["input"]) + (token_out / 1_000_000 * pricing["output"])
+def calculate_cost(
+    model_id: str,
+    token_in: int,
+    token_out: int,
+    cached_tokens: int = 0,
+) -> float:
+    """Calculate USD cost for a model call, with prompt cache support."""
+    pricing_table = load_pricing_table()
+    pricing = pricing_table.get(model_id, {"input": 1.0, "output": 5.0})
+    cached_rate = pricing.get("cached_input", pricing["input"])
+    non_cached = max(0, token_in - cached_tokens)
+    return (
+        non_cached / 1_000_000 * pricing["input"]
+        + cached_tokens / 1_000_000 * cached_rate
+        + token_out / 1_000_000 * pricing["output"]
+    )
+
+
+# ---------------------------------------------------------------------------
+# YAML-based pricing loader (overrides PRICING_TABLE when available)
+# ---------------------------------------------------------------------------
+_PRICING_YAML_PATH = Path(__file__).resolve().parent.parent.parent / "configs" / "pricing.yaml"
+_PRICING_STALE_DAYS = 90
+
+
+def _load_pricing_from_yaml(path: Path) -> dict[str, dict[str, float]] | None:
+    """Load pricing data from a YAML file.
+
+    Returns a dict mapping model_id -> {"input": ..., "output": ...} or None
+    on failure.
+    """
+    try:
+        import yaml
+    except ImportError:
+        return None
+    if not path.exists():
+        return None
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or "models" not in data:
+        return None
+
+    table: dict[str, dict[str, float]] = {}
+    now = datetime.now(timezone.utc)
+    for model_id, entry in data["models"].items():
+        inp = entry.get("input_per_million")
+        out = entry.get("output_per_million")
+        if inp is not None and out is not None:
+            model_pricing: dict[str, float] = {"input": float(inp), "output": float(out)}
+            cached = entry.get("cached_input_per_million")
+            if cached is not None:
+                model_pricing["cached_input"] = float(cached)
+            table[model_id] = model_pricing
+        last_str = entry.get("last_updated")
+        if last_str:
+            try:
+                last_dt = datetime.fromisoformat(last_str).replace(tzinfo=timezone.utc)
+                age_days = (now - last_dt).days
+                if age_days > _PRICING_STALE_DAYS:
+                    logger.warning(
+                        "Pricing data for %s is %d days old (>%d). "
+                        "Consider updating configs/pricing.yaml.",
+                        model_id, age_days, _PRICING_STALE_DAYS,
+                    )
+            except (ValueError, TypeError):
+                pass
+    return table if table else None
+
+
+def load_pricing_table() -> dict[str, dict[str, float]]:
+    """Load pricing from YAML if available, else return hard-coded table."""
+    yaml_table = _load_pricing_from_yaml(_PRICING_YAML_PATH)
+    if yaml_table:
+        return yaml_table
+    return dict(PRICING_TABLE)
 
 
 # ---------------------------------------------------------------------------
@@ -78,8 +161,11 @@ ROLE_DEFAULT_PROMPTS: dict[str, str] = {
     "executor": (
         "You are the Executor inside BAGEL-Coder. "
         "You must emit schema-valid JSON only. Before any high-impact patch, beliefs must "
-        "be explicit, falsifiable, and actionable. For code_edit actions, produce a real "
-        "unified diff and preserve unrelated code."
+        "be explicit, falsifiable, and actionable. "
+        "For code_edit actions, the 'patch' field MUST contain a valid unified diff "
+        "(starting with 'diff --git'), NOT prose, NOT markdown. "
+        "Produce a machine-applicable diff that can be applied via 'git apply'. "
+        "Preserve unrelated code."
     ),
     "primary_auditor": (
         "You are the Primary Auditor inside BAGEL-Coder. "
@@ -114,8 +200,14 @@ ROLE_DEFAULT_PROMPTS: dict[str, str] = {
 class RunCostLedger:
     """Accumulates token usage and cost across all model calls in a run."""
 
+    _MAX_ENTRIES = 10_000
+
     def __init__(self) -> None:
         self.entries: list[dict[str, Any]] = []
+        self._running_cost: float = 0.0
+        self._running_tokens_in: int = 0
+        self._running_tokens_out: int = 0
+        self._running_by_role: dict[str, float] = {}
 
     def record(
         self,
@@ -125,33 +217,42 @@ class RunCostLedger:
         token_out: int,
         cost_usd: float,
         latency_ms: int,
+        cache_creation_input_tokens: int = 0,
+        cache_read_input_tokens: int = 0,
     ) -> None:
-        self.entries.append({
+        entry = {
             "role": role,
             "model_id": model_id,
             "token_in": token_in,
             "token_out": token_out,
             "cost_usd": cost_usd,
             "latency_ms": latency_ms,
-        })
+            "cache_creation_input_tokens": cache_creation_input_tokens,
+            "cache_read_input_tokens": cache_read_input_tokens,
+        }
+        self.entries.append(entry)
+        # Maintain running totals (survive entry trimming)
+        self._running_cost += cost_usd
+        self._running_tokens_in += token_in
+        self._running_tokens_out += token_out
+        self._running_by_role[role] = self._running_by_role.get(role, 0.0) + cost_usd
+        if len(self.entries) > self._MAX_ENTRIES:
+            self.entries = self.entries[-self._MAX_ENTRIES:]
 
     @property
     def total_cost(self) -> float:
-        return sum(e["cost_usd"] for e in self.entries)
+        return self._running_cost
 
     @property
     def total_tokens_in(self) -> int:
-        return sum(e["token_in"] for e in self.entries)
+        return self._running_tokens_in
 
     @property
     def total_tokens_out(self) -> int:
-        return sum(e["token_out"] for e in self.entries)
+        return self._running_tokens_out
 
     def by_role(self) -> dict[str, float]:
-        costs: dict[str, float] = {}
-        for e in self.entries:
-            costs[e["role"]] = costs.get(e["role"], 0.0) + e["cost_usd"]
-        return costs
+        return dict(self._running_by_role)
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +291,9 @@ class ModelResponse(StrictBaseModel):
     latency_ms: int = 0
     provider: str | None = None
     error: str | None = None
+    http_retries: int = 0
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
 
 
 class ChatMessage(StrictBaseModel):
@@ -203,6 +307,8 @@ class ChatCompletion(StrictBaseModel):
     raw_response: dict[str, Any]
     model_id: str
     usage: dict[str, Any] = Field(default_factory=dict)
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ModelProvider(Protocol):
@@ -210,6 +316,16 @@ class ModelProvider(Protocol):
 
     def chat(self, messages: list[ChatMessage], config: ModelRoleConfig) -> ChatCompletion:
         ...
+
+
+class _NativeToolProviderWrapper:
+    def __init__(self, provider: Any, tools: list[dict[str, Any]]) -> None:
+        self.provider = provider
+        self.tools = tools
+        self.provider_name = getattr(provider, "provider_name", "unknown")
+
+    def chat(self, messages: list[ChatMessage], config: ModelRoleConfig) -> ChatCompletion:
+        return self.provider.chat_with_tools(messages, config, self.tools)
 
 
 class MiniMaxProvider:
@@ -248,9 +364,11 @@ class MiniMaxProvider:
                 raw = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"MiniMax API HTTP {exc.code}: {body[:1000]}") from exc
+            raise RuntimeError(f"MiniMax API HTTP {exc.code}: {body[:200]}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"MiniMax API request failed: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise RuntimeError(f"MiniMax API request timed out after {config.timeout_seconds}s") from exc
         base_resp = raw.get("base_resp") or {}
         if base_resp.get("status_code") not in (None, 0):
             raise RuntimeError(f"MiniMax API error {base_resp.get('status_code')}: {base_resp.get('status_msg')}")
@@ -298,9 +416,11 @@ class GLMProvider:
                 raw = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"GLM API HTTP {exc.code}: {body[:1000]}") from exc
+            raise RuntimeError(f"GLM API HTTP {exc.code}: {body[:200]}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"GLM API request failed: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise RuntimeError(f"GLM API request timed out after {config.timeout_seconds}s") from exc
         choices = raw.get("choices") or []
         if not choices:
             raise RuntimeError("GLM API returned no choices")
@@ -322,15 +442,90 @@ class MockProvider:
 class ModelGateway:
     """Schema-first gateway with provider-backed structured output."""
 
-    def __init__(self, providers: dict[str, ModelProvider] | None = None) -> None:
-        self.providers = providers or {"minimax": MiniMaxProvider(), "glm": GLMProvider()}
+    # HTTP retry constants
+    _HTTP_MAX_RETRIES = 3
+    _HTTP_429_BASE_WAIT = 2.0
+    _HTTP_429_MAX_WAIT = 30.0
+    _HTTP_5XX_BASE_WAIT = 1.0
+
+    def __init__(self, providers: dict[str, ModelProvider] | None = None, cost_guard: CostGuard | None = None) -> None:
+        self.providers = providers or {
+            "minimax": MiniMaxProvider(),
+            "glm": GLMProvider(),
+            "claude": self._lazy_import("bagel.models.providers.claude_provider", "ClaudeProvider"),
+            "openai": self._lazy_import("bagel.models.providers.openai_provider", "OpenAIProvider"),
+            "ollama": self._lazy_import("bagel.models.providers.ollama_provider", "OllamaProvider"),
+        }
+        self.providers = {k: v for k, v in self.providers.items() if v is not None}
         self.ledger = RunCostLedger()
         self.prompt_registry = PromptRegistry()
+        self.cost_guard = cost_guard or CostGuard()
+        # Load pricing table (YAML overrides hard-coded)
+        self._pricing_table = load_pricing_table()
         # Pre-register role default prompts
         for name, template in ROLE_DEFAULT_PROMPTS.items():
             self.prompt_registry.register(name, template)
         # Register counterfactual priming template
         self.prompt_registry.register("counterfactual_priming", COUNTERFACTUAL_PRIMING_TEMPLATE)
+
+    @staticmethod
+    def _lazy_import(module_path: str, class_name: str) -> Any:
+        try:
+            import importlib
+            module = importlib.import_module(module_path)
+            return getattr(module, class_name)()
+        except Exception:
+            return None
+
+    # ------------------------------------------------------------------
+    # HTTP-level retry
+    # ------------------------------------------------------------------
+    def _chat_with_retry(self, provider: ModelProvider, messages: list[ChatMessage], config: ModelRoleConfig) -> tuple[ChatCompletion, int]:
+        """Call provider.chat() with HTTP-level retry for transient errors.
+
+        Returns (ChatCompletion, retry_count).
+        """
+        retries = 0
+        for attempt in range(self._HTTP_MAX_RETRIES + 1):
+            try:
+                completion = provider.chat(messages, config)
+                return completion, retries
+            except RuntimeError as exc:
+                cause = exc.__cause__
+                if isinstance(cause, urllib.error.HTTPError):
+                    code = cause.code
+                    if code == 429 and attempt < self._HTTP_MAX_RETRIES:
+                        # Respect Retry-After header if present
+                        wait = min(
+                            self._HTTP_429_BASE_WAIT * (2 ** attempt),
+                            self._HTTP_429_MAX_WAIT,
+                        )
+                        retry_after = (cause.headers or {}).get("Retry-After")
+                        if retry_after:
+                            try:
+                                wait = max(wait, float(retry_after))
+                            except (ValueError, TypeError):
+                                pass
+                        jitter = random.uniform(0, wait * 0.25)
+                        time.sleep(wait + jitter)
+                        retries += 1
+                        continue
+                    if 500 <= code < 600 and attempt < self._HTTP_MAX_RETRIES:
+                        wait = self._HTTP_5XX_BASE_WAIT * (2 ** attempt)
+                        jitter = random.uniform(0, wait * 0.25)
+                        time.sleep(wait + jitter)
+                        retries += 1
+                        continue
+                if isinstance(cause, urllib.error.URLError):
+                    # Timeout or connection error — retry if attempts remain
+                    if attempt < self._HTTP_MAX_RETRIES:
+                        wait = self._HTTP_5XX_BASE_WAIT * (2 ** attempt)
+                        time.sleep(wait)
+                        retries += 1
+                        continue
+                raise
+        # All retries exhausted — re-raise the last exception
+        raise  # unreachable: loop always raises or returns
 
     # ------------------------------------------------------------------
     # Role isolation
@@ -377,8 +572,11 @@ class ModelGateway:
     # ------------------------------------------------------------------
     def validate_structured_output(self, role: ModelRole, model_id: str, prompt: str, raw_output: str, schema: type[T]) -> tuple[T, ModelResponse]:
         adapter = TypeAdapter(schema)
-        json_text = extract_json_object(raw_output)
-        parsed = adapter.validate_json(json_text)
+        if schema is str:
+            parsed = raw_output
+        else:
+            json_text = extract_json_object(raw_output)
+            parsed = adapter.validate_json(json_text)
         response = ModelResponse(
             role=role,
             model_id=model_id,
@@ -387,8 +585,8 @@ class ModelGateway:
             parsed=parsed.model_dump(mode="json") if hasattr(parsed, "model_dump") else {"value": parsed},
             prompt_text=prompt,
             raw_text=raw_output,
-            token_in=len(prompt.split()),
-            token_out=len(raw_output.split()),
+            token_in=count_tokens(prompt),
+            token_out=count_tokens(raw_output),
         )
         return parsed, response
 
@@ -402,16 +600,61 @@ class ModelGateway:
         if provider is None:
             raise RuntimeError(f"unsupported model provider: {role_config.provider}")
         prompt = canonical_json([message.model_dump(exclude_none=True) for message in messages])
+        active_messages = list(messages)
         t_start = time.monotonic()
         last_error: Exception | None = None
         completion: ChatCompletion | None = None
-        for _ in range(max(1, role_config.max_retries + 1)):
-            completion = provider.chat(messages, role_config)
+        total_http_retries = 0
+
+        # Pre-call cost guard check: estimate based on token counting
+        estimated_in = count_tokens(prompt)
+        estimated_out = role_config.max_completion_tokens
+        pricing = self._pricing_table.get(role_config.model, {"input": 1.0, "output": 5.0})
+        estimated_cost = (
+            estimated_in / 1_000_000 * pricing["input"]
+            + estimated_out / 1_000_000 * pricing["output"]
+        )
+        guard_decision = self.cost_guard.check(estimated_cost)
+        if guard_decision == CostAction.BLOCK:
+            raise CostExceededError(
+                f"CostGuard blocked call: estimated ${estimated_cost:.4f} "
+                f"(phase=${self.cost_guard.phase_spend:.4f}/${self.cost_guard.per_phase_max_usd}, "
+                f"run=${self.cost_guard.run_spend:.4f}/${self.cost_guard.per_run_max_usd})"
+            )
+        if guard_decision == CostAction.WARN:
+            logger.warning(
+                "CostGuard spike warning: estimated $%.4f (rolling avg based)",
+                estimated_cost,
+            )
+
+        for retry_idx in range(max(1, role_config.max_retries + 1)):
+            completion, http_retries = self._chat_with_retry(provider, active_messages, role_config)
+            total_http_retries += http_retries
             try:
                 parsed, response = self.validate_structured_output(role, completion.model_id, prompt, completion.content, schema)
                 break
             except Exception as exc:
                 last_error = exc
+                # Record cost of failed attempt to prevent budget undercounting
+                retry_usage = completion.usage
+                retry_in = int(retry_usage.get("prompt_tokens") or 0)
+                retry_out = int(retry_usage.get("completion_tokens") or 0)
+                if retry_in > 0 or retry_out > 0:
+                    if role_config.input_cost_per_m_tokens > 0 or role_config.output_cost_per_m_tokens > 0:
+                        retry_cost = (retry_in / 1_000_000.0) * role_config.input_cost_per_m_tokens + (retry_out / 1_000_000.0) * role_config.output_cost_per_m_tokens
+                    else:
+                        retry_cost = calculate_cost(completion.model_id, retry_in, retry_out)
+                    self.cost_guard.record(retry_cost)
+                if retry_idx < role_config.max_retries:
+                    active_messages.append(ChatMessage(role="assistant", content=completion.content))
+                    active_messages.append(ChatMessage(
+                        role="user",
+                        content=(
+                            f"Your previous response failed JSON parsing/schema validation with error:\n{exc}\n\n"
+                            f"Please correct the JSON structure, ensure all required fields are present, "
+                            f"and emit the valid JSON block only without any conversational wrapper."
+                        )
+                    ))
         else:
             assert last_error is not None
             raise last_error
@@ -420,11 +663,30 @@ class ModelGateway:
         usage = completion.usage
         token_in = int(usage.get("prompt_tokens") or 0)
         token_out = int(usage.get("completion_tokens") or 0)
+        cache_creation = int(usage.get("cache_creation_input_tokens") or 0)
+        cache_read = int(
+            usage.get("cache_read_input_tokens")
+            or usage.get("cached_tokens")
+            or ((usage.get("prompt_tokens_details") or {}).get("cached_tokens") if isinstance(usage.get("prompt_tokens_details"), dict) else 0)
+            or 0
+        )
+
         # Calculate cost: prefer per-role config pricing; fall back to pricing table
         if role_config.input_cost_per_m_tokens > 0 or role_config.output_cost_per_m_tokens > 0:
             cost_usd = (token_in / 1_000_000.0) * role_config.input_cost_per_m_tokens + (token_out / 1_000_000.0) * role_config.output_cost_per_m_tokens
         else:
-            cost_usd = calculate_cost(completion.model_id, token_in, token_out)
+            pricing = self._pricing_table.get(completion.model_id, {"input": 1.0, "output": 5.0})
+            cached_rate = pricing.get("cached_input", pricing["input"])
+            non_cached = max(0, token_in - cache_read)
+            cost_usd = (
+                non_cached / 1_000_000.0 * pricing["input"]
+                + cache_read / 1_000_000.0 * cached_rate
+                + token_out / 1_000_000.0 * pricing["output"]
+            )
+
+        # Record actual cost in CostGuard
+        self.cost_guard.record(cost_usd)
+
         response = response.model_copy(
             update={
                 "token_in": token_in,
@@ -432,6 +694,9 @@ class ModelGateway:
                 "cost_usd": cost_usd,
                 "latency_ms": elapsed_ms,
                 "provider": role_config.provider,
+                "http_retries": total_http_retries,
+                "cache_creation_input_tokens": cache_creation,
+                "cache_read_input_tokens": cache_read,
             }
         )
         self.ledger.record(
@@ -441,29 +706,149 @@ class ModelGateway:
             token_out=token_out,
             cost_usd=cost_usd,
             latency_ms=elapsed_ms,
+            cache_creation_input_tokens=cache_creation,
+            cache_read_input_tokens=cache_read,
         )
         return parsed, response
 
+    def complete_tool_call(
+        self,
+        role: ModelRole,
+        role_config: ModelRoleConfig,
+        messages: list[ChatMessage],
+        tools: list[dict],
+    ) -> tuple[dict[str, Any], ModelResponse]:
+        if not role_config.enabled or role_config.provider == "none":
+            raise RuntimeError(f"model role is disabled: {role}")
+        provider = self.providers.get(role_config.provider)
+        if provider is None:
+            raise RuntimeError(f"unsupported model provider: {role_config.provider}")
+
+        prompt = canonical_json(
+            {
+                "messages": [message.model_dump(exclude_none=True) for message in messages],
+                "tools": tools,
+            }
+        )
+        t_start = time.monotonic()
+        total_http_retries = 0
+
+        # Cost guard estimation
+        estimated_in = count_tokens(prompt)
+        estimated_out = role_config.max_completion_tokens or 4096
+        pricing = self._pricing_table.get(role_config.model, {"input": 1.0, "output": 5.0})
+        estimated_cost = (
+            estimated_in / 1_000_000 * pricing["input"]
+            + estimated_out / 1_000_000 * pricing["output"]
+        )
+        guard_decision = self.cost_guard.check(estimated_cost)
+        if guard_decision == CostAction.BLOCK:
+            raise CostExceededError(
+                f"CostGuard blocked tool call: estimated ${estimated_cost:.4f} "
+                f"(phase=${self.cost_guard.phase_spend:.4f}/${self.cost_guard.per_phase_max_usd}, "
+                f"run=${self.cost_guard.run_spend:.4f}/${self.cost_guard.per_run_max_usd})"
+            )
+
+        if supports_native_tool_use(role_config.provider) and hasattr(provider, "chat_with_tools"):
+            completion, http_retries = self._chat_with_retry(_NativeToolProviderWrapper(provider, tools), messages, role_config)
+            total_http_retries += http_retries
+        else:
+            raise RuntimeError(f"provider {role_config.provider} does not support chat_with_tools")
+
+        elapsed_ms = int((time.monotonic() - t_start) * 1000)
+        usage = completion.usage
+        token_in = int(usage.get("prompt_tokens") or 0)
+        token_out = int(usage.get("completion_tokens") or 0)
+        cache_creation = int(usage.get("cache_creation_input_tokens") or 0)
+        cache_read = int(
+            usage.get("cache_read_input_tokens")
+            or usage.get("cached_tokens")
+            or ((usage.get("prompt_tokens_details") or {}).get("cached_tokens") if isinstance(usage.get("prompt_tokens_details"), dict) else 0)
+            or 0
+        )
+
+        if role_config.input_cost_per_m_tokens > 0 or role_config.output_cost_per_m_tokens > 0:
+            cost_usd = (token_in / 1_000_000.0) * role_config.input_cost_per_m_tokens + (token_out / 1_000_000.0) * role_config.output_cost_per_m_tokens
+        else:
+            pricing = self._pricing_table.get(completion.model_id, {"input": 1.0, "output": 5.0})
+            cached_rate = pricing.get("cached_input", pricing["input"])
+            non_cached = max(0, token_in - cache_read)
+            cost_usd = (
+                non_cached / 1_000_000.0 * pricing["input"]
+                + cache_read / 1_000_000.0 * cached_rate
+                + token_out / 1_000_000.0 * pricing["output"]
+            )
+
+        self.cost_guard.record(cost_usd)
+
+        decision = ToolCallAdapter(role_config.provider).parse(completion.content, tool_calls=completion.tool_calls)
+
+        response = ModelResponse(
+            role=role,
+            model_id=completion.model_id,
+            prompt_hash=sha256_text(prompt),
+            output_hash=sha256_text(completion.content or canonical_json(completion.tool_calls)),
+            parsed=decision,
+            prompt_text=prompt,
+            raw_text=completion.content,
+            token_in=token_in,
+            token_out=token_out,
+            cost_usd=cost_usd,
+            latency_ms=elapsed_ms,
+            provider=role_config.provider,
+            http_retries=total_http_retries,
+            cache_creation_input_tokens=cache_creation,
+            cache_read_input_tokens=cache_read,
+        )
+
+        self.ledger.record(
+            role=role,
+            model_id=completion.model_id,
+            token_in=token_in,
+            token_out=token_out,
+            cost_usd=cost_usd,
+            latency_ms=elapsed_ms,
+            cache_creation_input_tokens=cache_creation,
+            cache_read_input_tokens=cache_read,
+        )
+
+        return decision, response
+
 
 def extract_json_object(text: str) -> str:
-    stripped = text.strip()
-    if stripped.startswith("```"):
-        stripped = stripped.strip("`")
-        if stripped.lower().startswith("json"):
-            stripped = stripped[4:].strip()
+    # 1. Clean markdown codeblocks anywhere in the text
+    import re
+    cleaned = text.strip()
+    
+    # Extract from ```json ... ``` or ``` ... ```
+    match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
+    if match:
+        cleaned = match.group(1).strip()
+    
+    # Remove leading/trailing conversational text if backticks are gone but raw JSON is enclosed
+    if not (cleaned.startswith("{") or cleaned.startswith("[")):
+        match_raw = re.search(r"(\{.*\})", cleaned, re.DOTALL)
+        if match_raw:
+            cleaned = match_raw.group(1).strip()
+
+    # 2. Fix trailing commas before braces or brackets (common LLM artifact)
+    cleaned = re.sub(r",\s*([\]}])", r"\1", cleaned)
+
     try:
-        json.loads(stripped)
-        return stripped
+        json.loads(cleaned)
+        return cleaned
     except json.JSONDecodeError:
         pass
-    start = stripped.find("{")
+
+    # 3. Fallback: Brace balancing parser
+    start = cleaned.find("{")
     if start < 0:
         raise ValueError("model output does not contain a JSON object")
     depth = 0
     in_string = False
     escaped = False
-    for idx in range(start, len(stripped)):
-        char = stripped[idx]
+    for idx in range(start, len(cleaned)):
+        char = cleaned[idx]
         if in_string:
             if escaped:
                 escaped = False
@@ -479,7 +864,12 @@ def extract_json_object(text: str) -> str:
             elif char == "}":
                 depth -= 1
                 if depth == 0:
-                    candidate = stripped[start : idx + 1]
-                    json.loads(candidate)
-                    return candidate
+                    candidate = cleaned[start : idx + 1]
+                    # Also apply trailing comma fix to the candidate
+                    candidate = re.sub(r",\s*([\]}])", r"\1", candidate)
+                    try:
+                        json.loads(candidate)
+                        return candidate
+                    except json.JSONDecodeError:
+                        pass
     raise ValueError("model output contains an incomplete JSON object")

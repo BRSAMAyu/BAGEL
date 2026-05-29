@@ -1,0 +1,35 @@
+suite_id: mechanism_validation_core
+description: >
+  Validation suite: 60 unseen tasks (10 per family x 6 families).
+  Used for Phase 3 validation experiments.
+
+sources:
+  - name: mechanism_validation
+    format: bagel_json
+    path: ../examples/mechanism_validation_suite.json
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+  - name: best_of_n_verifier
+    kind: best_of_n_verifier
+    budget_iterations: 3
+    n: 2
+  - name: bagel_no_probe
+    kind: bagel_no_probe
+    budget_iterations: 3
+  - name: bagel_no_omitted_belief
+    kind: bagel_no_omitted_belief
+    budget_iterations: 3
+  - name: bagel_no_safe_revision
+    kind: bagel_no_safe_revision
+    budget_iterations: 3
+  - name: bagel_linear_evidence
+    kind: bagel_linear_evidence
+    budget_iterations: 3
+
+output: runs/phase3_validation_core_report.json

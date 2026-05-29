@@ -48,6 +48,22 @@ _METRIC_HEADERS = [
     "model_cost_usd",
     "iterations",
     "had_first_failure",
+    "interventional_feedback_shift",
+    "feedback_tvd",
+    "improve_score",
+    "attribution_top1_hit",
+    "precision_at_1",
+    "recall_at_1",
+    "mean_faulty_rank",
+    "valid_revision_rate",
+    "fidelity_pass_rate",
+    "improve_positive_rate",
+    "unsafe_revision_rate",
+    "fig_overhead_ratio",
+    "active_node_count",
+    "frontier_size",
+    "graph_query_latency",
+    "condensed_nodes",
 ]
 
 
@@ -125,6 +141,24 @@ def write_aggregate_report(
     _add_metric_line(lines, "14. Cascade failure rate (mean)", aggregate_metrics, "cascade_failure_rate_mean")
     _add_metric_line(lines, "15. Regression breakage rate (mean)", aggregate_metrics, "regression_breakage_rate_mean")
     _add_metric_line(lines, "16. Patch correctness", aggregate_metrics, "patch_correctness")
+
+    lines.append("\n## BAGEL v2.1 Metrics\n")
+    _add_metric_line(lines, "Topology-aware Interventional Feedback Shift (mean)", aggregate_metrics, "interventional_feedback_shift_mean")
+    _add_metric_line(lines, "Feedback TVD (mean)", aggregate_metrics, "feedback_tvd_mean")
+    _add_metric_line(lines, "Improve score (mean)", aggregate_metrics, "improve_score_mean")
+    _add_metric_line(lines, "Attribution top-1 hit", aggregate_metrics, "attribution_top1_hit")
+    _add_metric_line(lines, "Precision@1", aggregate_metrics, "precision_at_1")
+    _add_metric_line(lines, "Recall@1", aggregate_metrics, "recall_at_1")
+    _add_metric_line(lines, "Mean faulty rank", aggregate_metrics, "mean_faulty_rank")
+    _add_metric_line(lines, "Valid revision rate (mean)", aggregate_metrics, "valid_revision_rate_mean")
+    _add_metric_line(lines, "Fidelity pass rate (mean)", aggregate_metrics, "fidelity_pass_rate_mean")
+    _add_metric_line(lines, "Improve positive rate (mean)", aggregate_metrics, "improve_positive_rate_mean")
+    _add_metric_line(lines, "Unsafe revision rate (mean)", aggregate_metrics, "unsafe_revision_rate_mean")
+    _add_metric_line(lines, "FIG overhead ratio (mean)", aggregate_metrics, "fig_overhead_ratio_mean")
+    _add_metric_line(lines, "Active node count (mean)", aggregate_metrics, "active_node_count_mean")
+    _add_metric_line(lines, "Frontier size (mean)", aggregate_metrics, "frontier_size_mean")
+    _add_metric_line(lines, "Graph query latency (mean)", aggregate_metrics, "graph_query_latency_mean")
+    _add_metric_line(lines, "Condensed active-graph nodes (mean)", aggregate_metrics, "condensed_nodes_mean")
 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

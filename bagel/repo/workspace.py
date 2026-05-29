@@ -29,7 +29,7 @@ class WorkspaceManager:
     def __init__(self, runs_dir: Path) -> None:
         self.runs_dir = runs_dir.resolve()
 
-    def prepare(self, repo_path: Path, run_id: str) -> Workspace:
+    def prepare(self, repo_path: Path, run_id: str, base_commit: str | None = None) -> Workspace:
         run_dir = self.runs_dir / run_id
         root = run_dir / "workspace"
         snapshots_dir = run_dir / "workspace_snapshots"
@@ -56,8 +56,21 @@ class WorkspaceManager:
             directory.mkdir(parents=True, exist_ok=True)
         if root.exists():
             shutil.rmtree(root)
-        ignore = shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "runs")
-        shutil.copytree(repo_path, root, ignore=ignore)
+        if (repo_path / ".git").exists():
+            # Real git repo — use git clone --shared to avoid copying .git objects
+            self._run_git(Path("."), [
+                "clone", "--shared", str(repo_path.resolve()), str(root.resolve()),
+            ], check=False)
+            if base_commit:
+                self._run_git(root, ["checkout", base_commit], check=False)
+        else:
+            ignore = shutil.ignore_patterns(
+                ".git", "__pycache__", ".pytest_cache", ".venv", "runs",
+                ".env", ".env.*", "*.pem", "*.key", "credentials.json",
+                "secrets.yaml", "secrets.json", ".ssh", ".aws", ".npmrc",
+                "node_modules",
+            )
+            shutil.copytree(repo_path, root, ignore=ignore)
         self._ensure_git(root)
         initial_commit = self.commit_snapshot(root, "bagel initial workspace")
         return Workspace(
@@ -339,8 +352,9 @@ class WorkspaceManager:
 
     def _run_cmd(self, command: str, cwd: Path) -> subprocess.CompletedProcess[str]:
         """Run a shell command and return the completed process."""
+        import shlex
         return subprocess.run(
-            command,
+            shlex.split(command),
             cwd=cwd,
             text=True,
             capture_output=True,
@@ -355,6 +369,17 @@ class WorkspaceManager:
         rev = self._run_git(workspace, ["rev-parse", "HEAD"])
         return rev.stdout.strip()
 
+    def create_workspace_checkpoint(self, workspace: Path, label: str) -> str:
+        return self.commit_snapshot(workspace, f"bagel checkpoint: {label}")
+
+    def restore_checkpoint(self, workspace: Path, commit_hash: str) -> None:
+        # Validate the commit hash exists in this repository before destructive reset
+        result = self._run_git(workspace, ["cat-file", "-t", commit_hash], check=False)
+        if result.returncode != 0 or "commit" not in (result.stdout or "").strip():
+            raise ValueError(f"Invalid or unknown commit hash: {commit_hash}")
+        self._run_git(workspace, ["reset", "--hard", commit_hash])
+        self._run_git(workspace, ["clean", "-fd"])
+
     def create_shadow_workspace(self, workspace: Path, commit_hash: str, action_id: str) -> Path:
         shadow_root = (workspace.parent / "shadow_worktrees" / f"shadow_wt_{action_id}_{new_id('wt')}").resolve()
         shadow_root.parent.mkdir(parents=True, exist_ok=True)
@@ -362,8 +387,96 @@ class WorkspaceManager:
             shutil.rmtree(shadow_root)
         result = self._run_git(workspace, ["worktree", "add", str(shadow_root), commit_hash], check=False)
         if result.returncode != 0:
-            shutil.copytree(workspace, shadow_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache"))
+            shutil.copytree(workspace, shadow_root, ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "node_modules", ".env", ".env.*"))
+            self._run_git(shadow_root, ["init"], check=False)
         return shadow_root
+
+    def create_shadow_branch(self, workspace: Path, task_id: str) -> Path:
+        """Create an isolated shadow workspace on a temporary branch for Autopilot.
+
+        Uses format-patch + am for merge (not git merge) to avoid branch pollution.
+        """
+        import time as _time
+        ts = _time.time_ns()
+        branch = f"agent/shadow-{task_id}-{ts}"
+        shadow_path = workspace.parent / f".shadow-{task_id}"
+        shadow_path.mkdir(parents=True, exist_ok=True)
+
+        result = self._run_git(
+            workspace,
+            ["worktree", "add", str(shadow_path), "-b", branch],
+            check=False,
+        )
+        if result.returncode != 0:
+            # Fallback: copy excluding .git to prevent host state leak
+            if shadow_path.exists():
+                shutil.rmtree(shadow_path)
+            ignore = shutil.ignore_patterns(
+                ".git", "__pycache__", ".pytest_cache", ".venv", "venv",
+                "runs", "node_modules", ".sandbox_containment",
+                ".env", ".env.*", "*.pem", "*.key", "credentials.json",
+                "secrets.yaml", "secrets.json", ".ssh", ".aws", ".npmrc",
+            )
+            shutil.copytree(workspace, shadow_path, ignore=ignore)
+            self._run_git(shadow_path, ["init"], check=False)
+            self._run_git(shadow_path, ["checkout", "-b", branch], check=False)
+        return shadow_path
+
+    def merge_shadow_branch(self, shadow_path: Path, main_workspace: Path, base_commit: str = "") -> tuple[bool, str]:
+        """Merge shadow worktree changes back to main via format-patch + am.
+
+        Captures ALL commits since base_commit, not just the last one.
+        Returns (success, error_message).
+        """
+        # Get all commits since base (or all commits if no base)
+        if base_commit:
+            patch_result = self._run_git(
+                shadow_path,
+                ["format-patch", f"{base_commit}..HEAD", "--stdout"],
+                check=False,
+            )
+        else:
+            patch_result = self._run_git(
+                shadow_path,
+                ["format-patch", "-1", "HEAD", "--stdout"],
+                check=False,
+            )
+        if patch_result.returncode != 0 or not patch_result.stdout.strip():
+            # Empty diff — agent made no changes, that's OK
+            self._run_git(main_workspace, ["worktree", "remove", str(shadow_path)], check=False)
+            return True, ""
+
+        am_result = self._run_git(
+            main_workspace,
+            ["am"],
+            check=False,
+            stdin_input=patch_result.stdout,
+        )
+        if am_result.returncode != 0:
+            stderr = am_result.stderr or ""
+            if "Patch is empty" in stderr:
+                self._run_git(main_workspace, ["am", "--abort"], check=False)
+                self._run_git(main_workspace, ["worktree", "remove", str(shadow_path)], check=False)
+                return True, ""
+            self._run_git(main_workspace, ["am", "--abort"], check=False)
+            return False, f"Conflict detected during merge: {stderr[:500]}"
+
+        # Cleanup shadow worktree and branch
+        self._run_git(main_workspace, ["worktree", "remove", str(shadow_path)], check=False)
+        return True, ""
+
+    def _run_git(self, workspace: Path, args: list[str], check: bool = True, stdin_input: str | None = None) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=workspace,
+            text=True,
+            capture_output=True,
+            timeout=30,
+            input=stdin_input,
+        )
+        if check and result.returncode != 0:
+            raise RuntimeError(result.stderr)
+        return result
 
     def final_diff(self, workspace: Path, base_ref: str = "HEAD") -> str:
         committed = self._run_git(workspace, ["diff", f"{base_ref}..HEAD"]).stdout
@@ -386,9 +499,3 @@ class WorkspaceManager:
             self._run_git(workspace, ["init"])
             self._run_git(workspace, ["config", "user.email", "bagel@example.local"])
             self._run_git(workspace, ["config", "user.name", "BAGEL Runtime"])
-
-    def _run_git(self, workspace: Path, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
-        result = subprocess.run(["git", *args], cwd=workspace, text=True, capture_output=True, timeout=30)
-        if check and result.returncode != 0:
-            raise RuntimeError(result.stderr)
-        return result

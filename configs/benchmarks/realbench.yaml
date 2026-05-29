@@ -1,0 +1,14 @@
+suite_id: realbench
+description: RealBench -- 61 real-world repos with UML-driven multi-file generation
+sources:
+  - name: realbench_full
+    format: realbench_jsonl
+    path: ../../benchmarks/realbench/tasks.jsonl
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 5
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+output: runs/realbench_report.json

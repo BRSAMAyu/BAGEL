@@ -1,0 +1,22 @@
+suite_id: mechanism_bridge_core
+description: >
+  Bridge tasks: 12 tasks (2 per family) testing generalization.
+  Used for Phase 3 bridge experiments.
+
+sources:
+  - name: mechanism_bridge
+    format: bagel_json
+    path: ../examples/mechanism_bridge_suite.json
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+  - name: bagel_no_probe
+    kind: bagel_no_probe
+    budget_iterations: 3
+
+output: runs/phase3_bridge_report.json

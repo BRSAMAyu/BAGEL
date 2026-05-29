@@ -201,6 +201,31 @@ class TestCommandValidation:
 
 
 # ---------------------------------------------------------------------------
+# Patch application
+# ---------------------------------------------------------------------------
+
+class TestPatchApplication:
+    def test_apply_patch_accepts_unified_diff_without_terminal_newline(self, tmp_path: Path):
+        sandbox = LocalSandbox()
+        (tmp_path / "target.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        sandbox.run_command("git init -q", tmp_path, timeout=10)
+        sandbox.run_command("git add target.py", tmp_path, timeout=10)
+        sandbox.run_command("git commit -q -m init", tmp_path, timeout=10)
+
+        patch = """--- a/target.py
++++ b/target.py
+@@ -1,2 +1,2 @@
+ def f():
+-    return 1
++    return 2"""
+
+        result = sandbox.apply_patch(patch, tmp_path)
+
+        assert result.exit_code == 0
+        assert "return 2" in (tmp_path / "target.py").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
 # Environment hash
 # ---------------------------------------------------------------------------
 

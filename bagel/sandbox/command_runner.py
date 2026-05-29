@@ -174,7 +174,7 @@ class LocalSandbox:
         resource_limits:
             Optional CPU / memory limits (POSIX only, skipped on Darwin).
         """
-        self._validate_command(command)
+        self._validate_command(command, cwd=cwd)
 
         started = time.time()
         env = self._isolated_env(cwd, network=network_enabled)
@@ -184,31 +184,69 @@ class LocalSandbox:
 
         env_hash = self.compute_env_hash(cwd)
 
-        preexec = self._set_resource_limits(
-            resource_limits.cpu_seconds,
-            resource_limits.memory_mb,
-        ) if resource_limits and hasattr(os, "fork") and platform.system() != "Darwin" else None
+        # Resource limits: POSIX setrlimit on Linux, wall-clock alarm fallback on macOS
+        preexec = None
+        if resource_limits:
+            if hasattr(os, "fork") and platform.system() != "Darwin":
+                preexec = self._set_resource_limits(
+                    resource_limits.cpu_seconds,
+                    resource_limits.memory_mb,
+                )
+            elif platform.system() == "Darwin" and resource_limits.cpu_seconds > 0:
+                preexec = self._set_darwin_alarm(resource_limits.cpu_seconds)
+
+        # Define combined preexec function to support setsid and limits
+        def preexec_fn_combined():
+            if hasattr(os, "setsid"):
+                os.setsid()
+            if preexec:
+                preexec()
 
         try:
-            completed = subprocess.run(
+            p = subprocess.Popen(
                 command,
                 cwd=cwd,
                 shell=True,
                 text=True,
-                capture_output=True,
-                timeout=timeout,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 env=env,
-                preexec_fn=preexec,
+                preexec_fn=preexec_fn_combined if hasattr(os, "setsid") or preexec else None,
             )
+            stdout, stderr = p.communicate(timeout=timeout)
             timed_out = False
-            exit_code = completed.returncode
-            stdout = completed.stdout
-            stderr = completed.stderr
+            exit_code = p.returncode
         except subprocess.TimeoutExpired as exc:
             timed_out = True
             exit_code = 124
-            stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else (exc.stdout.decode("utf-8", errors="replace") if exc.stdout else "")
-            stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ((exc.stderr.decode("utf-8", errors="replace") if exc.stderr else "") or "command timed out")
+            # Double-barrier termination
+            import signal
+            if hasattr(os, "killpg") and hasattr(os, "setsid"):
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                # Wait up to 2.0s
+                shutdown_start = time.time()
+                while time.time() - shutdown_start < 2.0:
+                    if p.poll() is not None:
+                        break
+                    time.sleep(0.1)
+                if p.poll() is None:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            else:
+                p.terminate()
+                time.sleep(0.5)
+                if p.poll() is None:
+                    p.kill()
+            # Clean up streams
+            try:
+                stdout, stderr = p.communicate(timeout=1.0)
+            except Exception:
+                stdout, stderr = "", "command timed out"
 
         duration_ms = int((time.time() - started) * 1000)
         artifact_snapshot = self._snapshot_artifacts(cwd, logs_dir) if logs_dir else None
@@ -242,17 +280,92 @@ class LocalSandbox:
         workspace: Path,
         logs_dir: Path | None = None,
     ) -> CommandResult:
-        """Apply a unified diff patch to *workspace*."""
-        self._validate_patch(patch)
+        """Apply a patch to *workspace*. Extracts diffs from LLM output automatically.
+
+        Handles: pure unified diffs, markdown-wrapped diffs, JSON with patch fields,
+        and str_replace-style edits as a fallback.
+        """
+        from bagel.sandbox.patch_utils import extract_patch, apply_str_replace_edits
+
+        extracted = extract_patch(patch)
+        clean_patch = extracted.patch
+
+        if not clean_patch:
+            return CommandResult(
+                exit_code=1, stdout="", stderr="Patch is empty after extraction",
+                timed_out=False, log_path=None, duration_ms=0,
+            )
+
+        self._validate_patch(clean_patch)
+
+        # If extraction produced str_replace edits, apply those instead
+        if extracted.method == "str_replace":
+            success, result_text = apply_str_replace_edits(clean_patch, workspace)
+            if success:
+                return CommandResult(
+                    exit_code=0, stdout=result_text, stderr="",
+                    timed_out=False, log_path=None, duration_ms=0,
+                )
+            return CommandResult(
+                exit_code=1, stdout="", stderr=f"str_replace failed: {result_text}",
+                timed_out=False, log_path=None, duration_ms=0,
+            )
+
+        # Standard unified diff application
+        if not clean_patch.endswith("\n"):
+            clean_patch += "\n"
         patch_file = (logs_dir or workspace) / f"{new_id('patch')}.diff"
         patch_file.parent.mkdir(parents=True, exist_ok=True)
-        patch_file.write_text(patch, encoding="utf-8")
-        return self.run_command(
+        patch_file.write_text(clean_patch, encoding="utf-8")
+
+        result = self.run_command(
             f"git apply --whitespace=nowarn {shlex.quote(str(patch_file.resolve()))}",
             workspace,
             timeout=30,
             logs_dir=logs_dir,
         )
+
+        if result.exit_code == 0:
+            return result
+
+        # Retry with --3way for better conflict resolution
+        result3 = self.run_command(
+            f"git apply --3way --whitespace=nowarn {shlex.quote(str(patch_file.resolve()))}",
+            workspace,
+            timeout=30,
+            logs_dir=logs_dir,
+        )
+        if result3.exit_code == 0:
+            return result3
+
+        # Last resort: apply each file's diff independently
+        from bagel.sandbox.patch_utils import split_diff_by_file
+        file_diffs = split_diff_by_file(clean_patch)
+        if len(file_diffs) > 1:
+            applied_any = False
+            last_error = ""
+            for single_diff in file_diffs:
+                single_file = (logs_dir or workspace) / f"{new_id('patch')}.diff"
+                single_file.write_text(single_diff, encoding="utf-8")
+                r = self.run_command(
+                    f"git apply --whitespace=nowarn {shlex.quote(str(single_file.resolve()))}",
+                    workspace, timeout=30, logs_dir=logs_dir,
+                )
+                if r.exit_code == 0:
+                    applied_any = True
+                else:
+                    last_error = r.stderr
+            if applied_any:
+                return CommandResult(
+                    exit_code=0, stdout="Applied partial patch (some hunks)",
+                    stderr="", timed_out=False, log_path=None, duration_ms=0,
+                )
+            return CommandResult(
+                exit_code=1, stdout="", stderr=f"All file-level patches failed: {last_error[:500]}",
+                timed_out=False, log_path=None, duration_ms=0,
+            )
+
+        return result
 
     def run_tests(
         self,
@@ -420,6 +533,41 @@ class LocalSandbox:
         ).strip()
         if not network:
             env.update(NETWORK_BLOCKED_ENV)
+            # Create a sandboxed socket connection interception folder
+            containment_dir = cwd / ".sandbox_containment"
+            containment_dir.mkdir(parents=True, exist_ok=True)
+            sitecustomize_path = containment_dir / "sitecustomize.py"
+            if not sitecustomize_path.exists():
+                code = (
+                    "import socket\n"
+                    "import sys\n"
+                    "\n"
+                    "_orig_connect = socket.socket.connect\n"
+                    "_orig_connect_ex = socket.socket.connect_ex\n"
+                    "\n"
+                    "def sandboxed_connect(self, address):\n"
+                    "    host = address[0]\n"
+                    "    if host not in ('localhost', '127.0.0.1', '::1'):\n"
+                    "        raise socket.error(f'Network access blocked by sandbox containment: {address}')\n"
+                    "    return _orig_connect(self, address)\n"
+                    "\n"
+                    "def sandboxed_connect_ex(self, address):\n"
+                    "    host = address[0]\n"
+                    "    if host not in ('localhost', '127.0.0.1', '::1'):\n"
+                    "        import errno\n"
+                    "        return errno.EACCES\n"
+                    "    return _orig_connect_ex(self, address)\n"
+                    "\n"
+                    "socket.socket.connect = sandboxed_connect\n"
+                    "socket.socket.connect_ex = sandboxed_connect_ex\n"
+                )
+                sitecustomize_path.write_text(code, encoding="utf-8")
+            
+            orig_pythonpath = env.get("PYTHONPATH", "")
+            if orig_pythonpath:
+                env["PYTHONPATH"] = f"{containment_dir}:{orig_pythonpath}"
+            else:
+                env["PYTHONPATH"] = str(containment_dir)
         return env
 
     # Keep the old name as a backward-compatible alias.
@@ -444,6 +592,20 @@ class LocalSandbox:
 
         return limiter
 
+    @staticmethod
+    def _set_darwin_alarm(cpu_seconds: int):
+        """Return a *preexec_fn* that sets a wall-clock alarm on macOS.
+
+        macOS doesn't support RLIMIT_AS. signal.alarm provides a
+        wall-clock timeout that sends SIGALRM after cpu_seconds.
+        """
+        import signal
+
+        def alarm_limiter() -> None:
+            signal.alarm(cpu_seconds)
+
+        return alarm_limiter
+
     # Legacy static method kept for backward compatibility.
     def _limit_resources(self) -> None:
         _resource_mod.setrlimit(_resource_mod.RLIMIT_CPU, (120, 120))
@@ -454,8 +616,18 @@ class LocalSandbox:
     # Command validation
     # ------------------------------------------------------------------
 
-    def _validate_command(self, command: str) -> None:
-        """Validate *command* against blocklist and/or whitelist."""
+    def _validate_command(self, command: str, cwd: Path | None = None) -> None:
+        """Validate *command* against blocklist and/or whitelist.
+
+        Enforces:
+        - Blocklist tokens (rm, curl, etc.)
+        - python -c denial (inline code execution bypasses shell restrictions)
+        - Whitelist/blocklist mode for executables
+        """
+        stripped = command.strip()
+        if not stripped:
+            raise ValueError("empty command")
+
         parts = shlex.split(command)
         if not parts:
             raise ValueError("empty command")
@@ -466,19 +638,41 @@ class LocalSandbox:
         if blocked:
             raise ValueError(f"blocked sandbox command token(s): {sorted(blocked)}")
 
-        executable = Path(parts[0]).name if parts else ""
+        # Block inline Python execution: python -c "..."
+        # Allow: python -m pytest, python -m unittest, python script.py
+        self._check_python_inline(parts)
+        self._check_shell_script_contents(parts, cwd)
 
-        if self.whitelist_mode:
-            if executable not in self.command_whitelist:
-                raise ValueError(
-                    f"command executable not in whitelist: {executable!r} "
-                    f"(allowed: {sorted(self.command_whitelist)})"
-                )
-        else:
-            if executable not in self.allowed_executables:
-                raise ValueError(
-                    f"command executable is not whitelisted: {executable!r}"
-                )
+        # Split parts by shell operators to validate all chained commands
+        operators = {";", "&&", "||", "|", "&"}
+        segments: list[list[str]] = []
+        current_segment: list[str] = []
+        for part in parts:
+            if part in operators:
+                if current_segment:
+                    segments.append(current_segment)
+                    current_segment = []
+            else:
+                current_segment.append(part)
+        if current_segment:
+            segments.append(current_segment)
+
+        for segment in segments:
+            if not segment:
+                continue
+            executable = Path(segment[0]).name
+            
+            if self.whitelist_mode:
+                if executable not in self.command_whitelist:
+                    raise ValueError(
+                        f"command executable not in whitelist: {executable!r} "
+                        f"(allowed: {sorted(self.command_whitelist)})"
+                    )
+            else:
+                if executable not in self.allowed_executables:
+                    raise ValueError(
+                        f"command executable is not whitelisted: {executable!r}"
+                    )
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -486,8 +680,104 @@ class LocalSandbox:
 
     @staticmethod
     def _validate_patch(patch: str) -> None:
-        if "\n--- /" in patch or "\n+++ /" in patch:
+        if not patch:
+            return
+        if patch.startswith("--- /") or patch.startswith("+++ /") or "\n--- /" in patch or "\n+++ /" in patch:
             raise ValueError("absolute paths are not allowed in patches")
+
+    @staticmethod
+    def _check_python_inline(parts: list[str]) -> None:
+        """Block dangerous inline Python execution.
+
+        Deny: python -c, python3 -c, and nested via bash -c / sh -c
+        Allow: python -m pytest, python -m unittest, python script.py
+        """
+        for i, part in enumerate(parts):
+            base = Path(part).name
+            # Match python, python3, python3.11, python3.12, etc.
+            is_python = base == "python" or base.startswith("python3")
+            if is_python:
+                # Scan for isolated flags (-I, -E, -s)
+                for arg in parts[i + 1:]:
+                    if arg.startswith("-") and not arg.startswith("--"):
+                        flag_chars = arg[1:]
+                        if any(c in flag_chars for c in "IEs"):
+                            raise ValueError(
+                                f"Python flags {arg!r} are blocked in sandbox mode "
+                                "to maintain socket-level network interception."
+                            )
+                if i + 1 < len(parts):
+                    next_arg = parts[i + 1]
+                    if next_arg == "-c":
+                        raise ValueError(
+                            "inline python execution (python -c) is denied by sandbox policy; "
+                            "use 'python -m <module>' or execute a workspace-local script file"
+                        )
+            # Check nested: bash -c "python -c ..." or sh -c "python -c ..."
+            if base in ("bash", "sh") and i + 1 < len(parts):
+                next_arg = parts[i + 1]
+                if next_arg == "-c" and i + 2 < len(parts):
+                    inner = parts[i + 2]
+                    # Scan inner string for python -c patterns
+                    import re
+                    if re.search(r'\bpython[0-9.]*\s+-c\b', inner):
+                        raise ValueError(
+                            "inline python execution (python -c) is denied by sandbox policy; "
+                            "use 'python -m <module>' or execute a workspace-local script file"
+                        )
+
+    @staticmethod
+    def _check_shell_script_contents(parts: list[str], cwd: Path | None) -> None:
+        """Scan directly executed shell scripts for sandbox-bypass commands."""
+        if cwd is None:
+            return
+        for i, part in enumerate(parts):
+            part_name = Path(part).name
+            is_shell = part_name in {"bash", "sh"}
+            is_direct_script = part.startswith("./") or part.endswith(".sh")
+            
+            if not is_shell and not is_direct_script:
+                continue
+                
+            script_arg = None
+            if is_shell:
+                for arg in parts[i + 1:]:
+                    if arg == "-c":
+                        break
+                    if arg.startswith("-"):
+                        continue
+                    script_arg = arg
+                    break
+            else:
+                script_arg = part
+                
+            if not script_arg:
+                continue
+                
+            script_path = Path(script_arg)
+            if not script_path.is_absolute():
+                script_path = cwd / script_path
+            try:
+                resolved_script = script_path.resolve()
+                resolved_cwd = cwd.resolve()
+                if resolved_cwd not in resolved_script.parents and resolved_script != resolved_cwd:
+                    raise ValueError("shell script path escapes workspace")
+                if not resolved_script.is_file():
+                    continue
+                content = resolved_script.read_text(encoding="utf-8", errors="replace")[:50_000]
+            except OSError:
+                continue
+
+            import re
+            if re.search(r"\bpython[0-9.]*\s+-c\b", content):
+                raise ValueError(
+                    "inline python execution (python -c) is denied by sandbox policy; "
+                    "shell scripts may not wrap inline Python"
+                )
+            blocked = sorted(token for token in LocalSandbox.blocked_tokens if re.search(rf"\b{re.escape(token)}\b", content))
+            if blocked:
+                raise ValueError(f"blocked sandbox command token(s) in shell script: {blocked}")
+            break
 
     @staticmethod
     def _summarize(result: CommandResult) -> str:

@@ -1,0 +1,18 @@
+[package]
+name = "bagel-native"
+version = "0.1.0"
+edition = "2021"
+description = "BAGEL-Coder high-performance terminal rendering and indexing core"
+
+[lib]
+name = "bagel_native"
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1

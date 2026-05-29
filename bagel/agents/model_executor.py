@@ -16,6 +16,9 @@ if TYPE_CHECKING:
     from bagel.graph.fig_store import FIGStore
 
 
+_VOLATILE_TASK_METADATA_KEYS = {"session_history", "genesis_mpd"}
+
+
 class ModelBackedExecutor:
     def __init__(self, gateway: ModelGateway, role_config: ModelRoleConfig, fallback: DeterministicExecutor | None = None) -> None:
         self.gateway = gateway
@@ -41,10 +44,17 @@ class ModelBackedExecutor:
                 for b in beliefs[:10]:
                     fig_context += f"  - {b.belief_id}: {b.claim} (status: {b.lifecycle_state})\n"
 
-        prompt: dict[str, Any] = {
-            "task": task.model_dump(mode="json"),
+        stable_prompt: dict[str, Any] = {
+            "task": _stable_task_payload(task),
             "contract": "Return exactly one BeliefCommit JSON object. Do not include markdown. The belief must be nominal, actionable, falsifiable, and pre-commit.",
             "required_identity_phase": "Use provisional fingerprint_status and intent fingerprint before any patch exists.",
+            "field_constraints": {
+                "supported_actions": "Must be a list of string action ids or an empty list. Never put action objects here.",
+                "dependencies": "Must be a list of string belief ids or an empty list.",
+                "evidence_refs": "Must be a list of string evidence ids and should include the task_id.",
+                "valid_while": "Must be a list of strings.",
+                "valid_while_structured": "Must be a list of JSON objects or an empty list.",
+            },
             "allowed_values": {
                 "risk_level": ["low", "medium", "high"],
                 "belief_type": [
@@ -92,8 +102,10 @@ class ModelBackedExecutor:
                 "The runtime will also produce assumed_context and speculative_hypothesis beliefs."
             ),
         }
+
+        volatile_prompt: dict[str, Any] = _volatile_task_context(task)
         if fig_context:
-            prompt["fig_context"] = fig_context
+            volatile_prompt["fig_context"] = fig_context
 
         try:
             belief, response = self.gateway.complete_structured(
@@ -101,7 +113,8 @@ class ModelBackedExecutor:
                 self.role_config,
                 [
                     ChatMessage(role="system", content=EXECUTOR_SYSTEM),
-                    ChatMessage(role="user", content=json.dumps(prompt, ensure_ascii=False)),
+                    ChatMessage(role="user", content=json.dumps(stable_prompt, ensure_ascii=False)),
+                    ChatMessage(role="user", content=json.dumps(volatile_prompt, ensure_ascii=False) if volatile_prompt else "No additional fig_context."),
                 ],
                 BeliefCommit,
             )
@@ -135,21 +148,9 @@ class ModelBackedExecutor:
         if fig is not None:
             fig_context = project_fig_slice_for_executor(fig)
 
-        prompt: dict[str, Any] = {
-            "task": task.model_dump(mode="json"),
-            "belief": belief.model_dump(mode="json"),
-            "feedback": feedback.model_dump(mode="json"),
+        stable_prompt: dict[str, Any] = {
+            "task": _stable_task_payload(task),
             "workspace_files": _read_target_files(workspace, task.target_files),
-            "counterfactual_priming": self.gateway.counterfactual_priming_prompt(
-                belief.belief_id,
-                "Revise the faulty hypothesis only as needed to regenerate affected local actions.",
-                {"target_files": task.target_files, "target_symbol": task.target_symbol},
-            ),
-            "risk_guidance": (
-                "If the belief responsibility is 'speculative_hypothesis', set risk to 'low'. "
-                "If the belief responsibility is 'explicit_driver', set risk to 'medium' or 'high' "
-                "and include required_checks."
-            ),
             "allowed_values": {
                 "action_type": ["code_edit"],
                 "risk": ["low", "medium", "high"],
@@ -164,19 +165,37 @@ class ModelBackedExecutor:
                 "risk": "medium",
                 "target_files": task.target_files,
                 "command": None,
-                "patch": "unified diff with paths relative to repository root",
+                "patch": "unified diff starting with 'diff --git a/path b/path', with @@ hunk headers. NOT prose, NOT markdown, NOT explanation.",
                 "status": "proposed",
                 "materialized_fingerprint": None,
                 "parent_workspace_snapshot": None,
             },
             "contract": (
                 "Return exactly one ActionProposal JSON object. action_type must be code_edit. "
-                "patch must be a unified diff with paths relative to repository root. "
-                "supported_by_beliefs must include the provided belief_id. Do not include markdown."
+                "The 'patch' field must be a valid unified diff starting with 'diff --git', "
+                "with proper @@ hunk headers and relative paths. "
+                "Do NOT put prose, explanations, or markdown in the patch field. "
+                "supported_by_beliefs must include the provided belief_id."
+            ),
+        }
+
+        volatile_prompt: dict[str, Any] = {
+            **_volatile_task_context(task),
+            "belief": belief.model_dump(mode="json"),
+            "feedback": feedback.model_dump(mode="json"),
+            "counterfactual_priming": self.gateway.counterfactual_priming_prompt(
+                belief.belief_id,
+                "Revise the faulty hypothesis only as needed to regenerate affected local actions.",
+                {"target_files": task.target_files, "target_symbol": task.target_symbol},
+            ),
+            "risk_guidance": (
+                "If the belief responsibility is 'speculative_hypothesis', set risk to 'low'. "
+                "If the belief responsibility is 'explicit_driver', set risk to 'medium' or 'high' "
+                "and include required_checks."
             ),
         }
         if fig_context:
-            prompt["fig_context"] = fig_context
+            volatile_prompt["fig_context"] = fig_context
 
         try:
             action, response = self.gateway.complete_structured(
@@ -184,7 +203,8 @@ class ModelBackedExecutor:
                 self.role_config,
                 [
                     ChatMessage(role="system", content=EXECUTOR_SYSTEM),
-                    ChatMessage(role="user", content=json.dumps(prompt, ensure_ascii=False)),
+                    ChatMessage(role="user", content=json.dumps(stable_prompt, ensure_ascii=False)),
+                    ChatMessage(role="user", content=json.dumps(volatile_prompt, ensure_ascii=False)),
                 ],
                 ActionProposal,
             )
@@ -198,8 +218,27 @@ class ModelBackedExecutor:
 
 EXECUTOR_SYSTEM = """You are the Executor inside BAGEL-Coder.
 You must emit schema-valid JSON only. Before any high-impact patch, beliefs must
-be explicit, falsifiable, and actionable. For code_edit actions, produce a real
-unified diff and preserve unrelated code."""
+be explicit, falsifiable, and actionable.
+
+CRITICAL: The "patch" field MUST contain a valid unified diff, not an explanation.
+A valid unified diff looks like this:
+diff --git a/path/to/file.py b/path/to/file.py
+--- a/path/to/file.py
++++ b/path/to/file.py
+@@ -10,7 +10,7 @@ context line
+-old line
++new line
+
+Rules for the patch field:
+- MUST start with "diff --git" or have proper --- a/ and +++ b/ headers
+- MUST include @@ hunk headers with line numbers
+- MUST use paths relative to the repo root (NOT absolute paths)
+- Do NOT wrap the diff in markdown code blocks
+- Do NOT put explanations or text before/after the diff
+- If the change is complex, break it into multiple diff hunks
+
+Do NOT put prose explanations in the patch field. The patch field must be
+machine-applicable as-is via "git apply". Preserve unrelated code."""
 
 
 def _read_target_files(workspace: Path, target_files: list[str], max_chars: int = 20000) -> dict[str, Any]:
@@ -210,3 +249,27 @@ def _read_target_files(workspace: Path, target_files: list[str], max_chars: int 
             text = path.read_text(encoding="utf-8", errors="replace")
             files[rel] = text[:max_chars]
     return files
+
+
+def _stable_task_payload(task: CodingTask) -> dict[str, Any]:
+    payload = task.model_dump(mode="json")
+    metadata = dict(payload.get("metadata") or {})
+    for key in _VOLATILE_TASK_METADATA_KEYS:
+        metadata.pop(key, None)
+    if metadata:
+        payload["metadata"] = metadata
+    else:
+        payload.pop("metadata", None)
+    return payload
+
+
+def _volatile_task_context(task: CodingTask) -> dict[str, Any]:
+    metadata = task.metadata or {}
+    context: dict[str, Any] = {}
+    session_history = metadata.get("session_history")
+    if session_history:
+        context["session_history"] = session_history
+    genesis_mpd = metadata.get("genesis_mpd")
+    if genesis_mpd:
+        context["genesis_mpd"] = genesis_mpd
+    return context

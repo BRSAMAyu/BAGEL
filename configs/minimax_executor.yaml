@@ -4,14 +4,14 @@ runtime:
   max_wall_time_minutes: 60
   snapshot_isolation: true
   runs_dir: runs
-  meta_budget_fraction: 0.30
+  meta_budget_fraction: 0.10
 
 arbiter:
   theta_low: 0.5
   theta_high: 1.0
   entropy_threshold: 1.0
   temperature: 1.0
-  alpha_survival: 0.5
+  alpha_survival: 0.1
   tau_conflict: 1.5
 
 probe:

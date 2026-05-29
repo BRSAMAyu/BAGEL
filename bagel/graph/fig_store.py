@@ -9,6 +9,7 @@ from pydantic import TypeAdapter
 from bagel.schemas.action import ActionProposal
 from bagel.schemas.base import canonical_json, new_id
 from bagel.schemas.belief import BeliefCommit
+from bagel.schemas.bridge import CausalBridgeNode, CondensedNodePayload
 from bagel.schemas.feedback import FeedbackNode
 from bagel.schemas.probe import ProbeProposal
 
@@ -40,6 +41,7 @@ EdgeType = Literal[
     "generated",
     "observed",
     "explains",
+    "bridges",
 ]
 
 
@@ -58,12 +60,19 @@ class FIGStore:
         if belief.belief_id not in self.graph:
             self.add_belief(belief)
             return
+        updated_belief = belief.model_copy(update={"version": belief.version + 1})
         self.graph.nodes[belief.belief_id].update(
             node_type="belief",
-            status=belief.lifecycle_state,
-            payload=belief.model_dump(mode="json"),
+            status=updated_belief.lifecycle_state,
+            payload=updated_belief.model_dump(mode="json"),
         )
         self.version += 1
+
+    def delete_node(self, node_id: str) -> None:
+        """Remove a node and all its incident edges from the FIG."""
+        if node_id in self.graph:
+            self.graph.remove_node(node_id)
+            self.version += 1
 
     def add_action(self, action: ActionProposal) -> None:
         self._add_node(action.action_id, "action", action.status, action.model_dump(mode="json"))
@@ -90,6 +99,53 @@ class FIGStore:
             if belief_id in self.graph:
                 self.add_edge(probe.probe_id, belief_id, "falsifies")
 
+    def add_causal_bridge(self, bridge: CausalBridgeNode) -> None:
+        self._add_node(bridge.bridge_id, "attribution", bridge.bridge_type, bridge.model_dump(mode="json"))
+        if bridge.from_feedback in self.graph:
+            self.add_edge(bridge.from_feedback, bridge.bridge_id, "bridges")
+        if bridge.to_belief in self.graph:
+            self.add_edge(bridge.bridge_id, bridge.to_belief, "bridges")
+
+    def condense_stable_frontier(self, max_nodes: int = 32) -> CondensedNodePayload | None:
+        """Condense stable belief history while preserving expandable events."""
+        if self.graph.number_of_nodes() <= max_nodes:
+            return None
+        stable_states = {"survived", "attributed", "retired", "noise_disturbance"}
+        source_nodes = [
+            node_id
+            for node_id, data in self.graph.nodes(data=True)
+            if data.get("node_type") == "belief" and data.get("status") in stable_states
+        ]
+        if len(source_nodes) < 2:
+            return None
+        payload = CondensedNodePayload(
+            source_nodes=source_nodes,
+            interface_contract={
+                "inputs": [],
+                "outputs": [],
+                "modified_artifacts": sorted({
+                    item
+                    for node_id in source_nodes
+                    for item in self.graph.nodes[node_id].get("payload", {}).get("valid_while", [])
+                }),
+                "contracts": ["stable belief frontier"],
+            },
+            summary_belief=f"Condensed {len(source_nodes)} stable belief nodes.",
+            survival_evidence=[
+                node_id for node_id in source_nodes
+                if self.graph.nodes[node_id].get("status") == "survived"
+            ],
+            risk_summary={"condensed_node_count": len(source_nodes)},
+        )
+        self._add_node(payload.condensed_id, "condensed_survivor", "condensed", payload.model_dump(mode="json"))
+        for node_id in source_nodes:
+            self.add_edge(payload.condensed_id, node_id, "condensed_from")
+        for node_id in source_nodes:
+            if node_id in self.graph:
+                self.graph.remove_node(node_id)
+        self.version += 1
+        return payload
+
     def add_edge(self, src: str, dst: str, edge_type: EdgeType, payload: dict[str, Any] | None = None) -> str:
         edge_id = new_id("e")
         self.graph.add_edge(src, dst, key=edge_id, edge_id=edge_id, edge_type=edge_type, payload=payload or {})
@@ -115,10 +171,10 @@ class FIGStore:
     def selective_slice(self, context_budget_nodes: int = 32) -> "FIGStore":
         selected: list[str] = []
         priorities = [
-            lambda nid, data: data.get("node_type") == "belief" and data.get("status") == "challenged",
+            lambda nid, data: data.get("node_type") == "belief" and data.get("status") in {"challenged", "noise_disturbance"},
             lambda nid, data: data.get("node_type") == "feedback",
             lambda nid, data: data.get("node_type") == "action",
-            lambda nid, data: data.get("node_type") == "belief" and data.get("status") in {"nominal", "attributed"},
+            lambda nid, data: data.get("node_type") == "belief" and data.get("status") in {"nominal", "attributed", "revised"},
             lambda nid, data: data.get("node_type") == "probe",
         ]
         for predicate in priorities:
@@ -129,8 +185,33 @@ class FIGStore:
                         break
             if len(selected) >= context_budget_nodes:
                 break
+
+        # Expand selection to include immediate causal neighbors to prevent broken subgraphs
+        expanded = set(selected)
+        for node_id in selected:
+            data = self.graph.nodes[node_id]
+            node_type = data.get("node_type")
+            if node_type == "action":
+                # Add supporting beliefs
+                payload = data.get("payload", {})
+                for b_id in payload.get("supported_by_beliefs", []):
+                    if b_id in self.graph:
+                        expanded.add(b_id)
+            elif node_type == "feedback":
+                # Add related actions
+                payload = data.get("payload", {})
+                for a_id in payload.get("related_actions", []):
+                    if a_id in self.graph:
+                        expanded.add(a_id)
+            elif node_type == "belief":
+                # Add parent dependencies
+                payload = data.get("payload", {})
+                for dep in payload.get("dependencies", []):
+                    if dep in self.graph:
+                        expanded.add(dep)
+
         sliced = FIGStore()
-        sliced.graph = self.graph.subgraph(selected).copy()
+        sliced.graph = self.graph.subgraph(list(expanded)).copy()
         sliced.version = self.version
         return sliced
 

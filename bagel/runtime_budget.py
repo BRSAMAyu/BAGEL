@@ -5,7 +5,7 @@ from bagel.schemas.base import StrictBaseModel
 
 class TokenBudgetPartition(StrictBaseModel):
     max_tokens: int
-    meta_budget_fraction: float = 0.30
+    meta_budget_fraction: float = 0.10
     executor_tokens: int = 0
     meta_tokens: int = 0
 

@@ -31,19 +31,9 @@ htmlcov/
 Thumbs.db
 
 # BAGEL runtime artifacts
-runs/*/workspace/
-runs/*/logs/
-runs/*/sandbox_logs/
-runs/*/*.sqlite
-runs/*/graph_snapshots/
-runs/*/shadow_graphs/
-runs/*/prompts/
-runs/*/model_outputs/
-runs/*/probe_logs/
-runs/*/artifacts/
-runs/*/__pycache__/
-
-# Shadow worktrees
+runs/
+*.bak
+.sandbox_containment/
 shadow_worktrees/
 
 # Isolated cache dirs
@@ -51,6 +41,16 @@ shadow_worktrees/
 .pytest_cache_isolated/
 .pip_cache_isolated/
 .cache_isolated/
+
+# SWE-bench downloaded repos
+examples/swebench_repos/
+
+# Ratty scratch directory
+ratty/
+
+# Rust build artifacts
+bagel_native/target/
+bagel_native/Cargo.lock
 
 # Environment files (may contain API keys)
 .env

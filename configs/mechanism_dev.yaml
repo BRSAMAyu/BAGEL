@@ -1,0 +1,62 @@
+suite_id: mechanism_dev
+description: >
+  Dev-only BAGEL mechanism benchmark. It is allowed for auto-optimization and
+  must not be used as a frozen Test Set claim.
+
+sources:
+  - name: mechanism_dev
+    format: bagel_json
+    path: ../examples/mechanism_dev_suite.json
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+  - name: react_style
+    kind: react
+    budget_iterations: 3
+  - name: reflexion_style
+    kind: reflexion
+    budget_iterations: 3
+  - name: fixed_multi_agent
+    kind: fixed_multi_agent
+    budget_iterations: 3
+  - name: best_of_n_verifier
+    kind: best_of_n_verifier
+    budget_iterations: 3
+    n: 2
+  - name: bagel_no_fig
+    kind: bagel_no_fig
+    budget_iterations: 3
+  - name: bagel_no_precommit
+    kind: bagel_no_precommit
+    budget_iterations: 3
+  - name: bagel_no_shadow_audit
+    kind: bagel_no_shadow_audit
+    budget_iterations: 3
+  - name: bagel_no_omitted_belief
+    kind: bagel_no_omitted_belief
+    budget_iterations: 3
+  - name: bagel_no_probe
+    kind: bagel_no_probe
+    budget_iterations: 3
+  - name: bagel_random_probe
+    kind: bagel_random_probe
+    budget_iterations: 3
+  - name: bagel_no_safe_revision
+    kind: bagel_no_safe_revision
+    budget_iterations: 3
+  - name: bagel_linear_evidence
+    kind: bagel_linear_evidence
+    budget_iterations: 3
+  - name: bagel_no_heterogeneous_audit
+    kind: bagel_no_heterogeneous_audit
+    budget_iterations: 3
+  - name: bagel_no_counterfactual_priming
+    kind: bagel_no_counterfactual_priming
+    budget_iterations: 3
+
+output: runs/mechanism_dev_report.json

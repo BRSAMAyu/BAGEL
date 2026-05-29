@@ -1,0 +1,27 @@
+suite_id: swebench_verified_pilot
+description: >
+  SWE-bench Verified Pilot: real GitHub issues from diverse open-source projects.
+
+sources:
+  - name: swebench_verified
+    format: bagel_json
+    path: ../benchmarks/swebench_verified/swebench_verified_pilot_suite.json
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 5
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+  - name: bagel_no_probe
+    kind: bagel_no_probe
+    budget_iterations: 3
+  - name: bagel_no_safe_revision
+    kind: bagel_no_safe_revision
+    budget_iterations: 3
+  - name: bagel_linear_evidence
+    kind: bagel_linear_evidence
+    budget_iterations: 3
+
+output: runs/swebench_verified_pilot_report.json

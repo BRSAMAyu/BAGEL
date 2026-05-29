@@ -1,0 +1,12 @@
+suite_id: realbench_round1
+description: RealBench Round 1 pilot with minimax - 1 task (Genesis mode)
+sources:
+  - name: realbench_pilot
+    format: realbench_jsonl
+    path: ../../benchmarks/realbench/tasks.jsonl
+    limit: 1
+agents:
+  - name: bagel_full_genesis
+    kind: bagel_full
+    budget_iterations: 3
+output: runs/realbench_round1_report.json

@@ -169,17 +169,50 @@ class TypeProfiler:
 
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source)
+        target_name = target_symbol.split(":", 1)[1] if ":" in target_symbol else None
 
-        for node in ast.walk(tree):
+        if target_name:
+            function_nodes = [
+                node
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == target_name
+            ]
+            analysis_nodes: list[ast.AST] = function_nodes or [tree]
+        else:
+            analysis_nodes = [tree]
+
+        for root in analysis_nodes:
+            labels |= self._labels_from_function_signature(root)
+
+        for node in ast.walk(ast.Module(body=analysis_nodes, type_ignores=[])):
             if isinstance(node, ast.Subscript):
                 labels.add("sequence")
+                labels.add("list")
             if isinstance(node, ast.Attribute) and node.attr == "shape":
                 labels.add("tensor")
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id in {"len", "zip", "list", "tuple"}
+                and node.func.id in {"len", "zip", "list", "tuple", "enumerate"}
             ):
+                labels.add("sequence")
+                labels.add("list")
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in {"sum", "min", "max", "abs", "round", "float", "int"}
+            ):
+                labels.add("numeric")
+            if isinstance(node, (ast.BinOp, ast.UnaryOp)):
+                labels.add("numeric")
+            if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, complex)):
+                labels.add("numeric")
+            if isinstance(node, (ast.For, ast.comprehension)):
+                labels.add("sequence")
+                labels.add("list")
+            if isinstance(node, ast.ListComp):
+                labels.add("sequence")
                 labels.add("list")
         if "numpy" in source or "np." in source:
             labels.add("numpy")
@@ -187,6 +220,34 @@ class TypeProfiler:
             labels.add("tensor")
         if "array" in source:
             labels.add("array")
+
+        return labels
+
+    @staticmethod
+    def _labels_from_function_signature(root: ast.AST) -> set[str]:
+        """Infer coarse labels from target function annotations and names."""
+        if not isinstance(root, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return set()
+
+        labels: set[str] = {"callable"}
+        for arg in root.args.args:
+            name = arg.arg.lower()
+            if name in {"values", "items", "xs", "rows", "batch"} or name.endswith("s"):
+                labels.add("sequence")
+                labels.add("list")
+            if name in {"x", "y", "value", "score", "total", "mean", "std"}:
+                labels.add("numeric")
+            if name in {"array", "tensor", "batch", "features"}:
+                labels.add("array")
+
+            annotation = ast.unparse(arg.annotation).lower() if arg.annotation else ""
+            if any(token in annotation for token in ("list", "tuple", "sequence", "iterable")):
+                labels.add("sequence")
+                labels.add("list")
+            if any(token in annotation for token in ("int", "float", "number", "numeric")):
+                labels.add("numeric")
+            if any(token in annotation for token in ("ndarray", "array", "tensor")):
+                labels.add("array")
 
         return labels
 

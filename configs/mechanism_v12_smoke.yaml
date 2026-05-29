@@ -1,0 +1,31 @@
+suite_id: mechanism_v12_smoke
+description: >
+  BAGEL theory v1.2 smoke suite. Reuses the hard Mechanism Dev v2 smoke tasks
+  but records v1.2-specific metrics: IFS/TVD, non-decidable probe degradation,
+  causal bridge creation, bounded asymmetric activation, and graph condensation.
+
+sources:
+  - name: mechanism_dev_v2_smoke
+    format: bagel_json
+    path: ../examples/mechanism_dev_v2_suite.json
+    limit: 6
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+  - name: best_of_n_verifier
+    kind: best_of_n_verifier
+    budget_iterations: 3
+    n: 2
+  - name: bagel_no_probe
+    kind: bagel_no_probe
+    budget_iterations: 3
+  - name: bagel_linear_evidence
+    kind: bagel_linear_evidence
+    budget_iterations: 3
+
+output: runs/mechanism_v12_smoke_report.json

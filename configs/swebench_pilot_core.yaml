@@ -1,0 +1,29 @@
+suite_id: swebench_pilot_core
+description: >
+  SWE-bench Pilot: 8 tasks from real open-source projects (Django, Flask,
+  Requests, SymPy, scikit-learn, Matplotlib). Standalone single-file tasks
+  derived from real bug patterns.
+
+sources:
+  - name: swebench_pilot
+    format: bagel_json
+    path: ../examples/swebench_pilot_suite.json
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+  - name: bagel_no_probe
+    kind: bagel_no_probe
+    budget_iterations: 3
+  - name: bagel_no_safe_revision
+    kind: bagel_no_safe_revision
+    budget_iterations: 3
+  - name: bagel_linear_evidence
+    kind: bagel_linear_evidence
+    budget_iterations: 3
+
+output: runs/phase4_swebench_pilot_report.json

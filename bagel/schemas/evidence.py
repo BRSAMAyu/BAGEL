@@ -15,6 +15,17 @@ class EvidenceCell(StrictBaseModel):
     rationale: str
     auditor_id: str | None = None
     signal_role: Literal["core_contradiction", "survival", "irrelevant", "tie_breaker", "noise"] = "irrelevant"
+    relevance: float = 1.0
+    evidence_subtype: Literal[
+        "claim_falsifying",
+        "action_effect_falsifying",
+        "implementation_ambiguous",
+        "survival_supporting",
+        "relevance_only",
+    ] = "relevance_only"
+    anchor: str | None = None
+    fidelity_proxy: float = 1.0
+    cascade_suspected: bool = False
 
 
 class EvidenceMatrix(StrictBaseModel):
@@ -24,3 +35,7 @@ class EvidenceMatrix(StrictBaseModel):
     cells: list[EvidenceCell]
     ignored_signals: list[str] = []
     auditor_scores: dict[str, dict[str, float]] = {}
+    shift_scores: dict[str, float] = {}
+    improve_scores: dict[str, float] = {}
+    bridge_scores: dict[str, float] = {}
+    evidence_diversity: dict[str, float] = {}
