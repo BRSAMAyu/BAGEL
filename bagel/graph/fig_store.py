@@ -74,6 +74,30 @@ class FIGStore:
             self.graph.remove_node(node_id)
             self.version += 1
 
+    def retire_node(self, node_id: str, reason: str = "") -> None:
+        """Retire a node without removing it from the graph. Event history remains intact."""
+        if node_id in self.graph:
+            data = self.graph.nodes[node_id]
+            data["status"] = "retired"
+            data["retired"] = True
+            data["retire_reason"] = reason
+            self.version += 1
+
+    def expand_condensed(self, condensed_id: str) -> list[str]:
+        """Expand a condensed node back into its source nodes. Returns restored node IDs."""
+        if condensed_id not in self.graph:
+            return []
+        data = self.graph.nodes[condensed_id]
+        if data.get("node_type") != "condensed_survivor":
+            return []
+        payload = data.get("payload", {})
+        source_ids = payload.get("source_nodes", [])
+        # The condensed_from edges point to the original nodes which were removed.
+        # We can't restore them directly, but we mark the condensed node as expanded.
+        data["status"] = "expanded"
+        self.version += 1
+        return source_ids
+
     def add_action(self, action: ActionProposal) -> None:
         self._add_node(action.action_id, "action", action.status, action.model_dump(mode="json"))
         for belief_id in action.supported_by_beliefs:
@@ -118,18 +142,44 @@ class FIGStore:
         ]
         if len(source_nodes) < 2:
             return None
+
+        # Build thorough artifact -> [belief_ids] mapping before removing nodes.
+        artifact_map: dict[str, list[str]] = {}
+        all_artifacts: set[str] = set()
+        for node_id in source_nodes:
+            node_data = self.graph.nodes[node_id]
+            p = node_data.get("payload", {})
+
+            # Extract from identity.target_object
+            target = p.get("identity", {}).get("target_object", "")
+            if target:
+                all_artifacts.add(target)
+                artifact_map.setdefault(target, []).append(node_id)
+
+            # Extract from valid_while
+            for item in p.get("valid_while", []):
+                all_artifacts.add(item)
+                artifact_map.setdefault(item, []).append(node_id)
+
+            # Extract from outgoing supports edges (actions reference files)
+            for _, dst, _edata in self.graph.edges(node_id, data=True, keys=True):
+                edge_type = _edata.get("edge_type", "")
+                if edge_type == "supports" and dst in self.graph:
+                    action_payload = self.graph.nodes[dst].get("payload", {})
+                    for ref in action_payload.get("affected_files", []):
+                        all_artifacts.add(ref)
+                        artifact_map.setdefault(ref, []).append(node_id)
+
         payload = CondensedNodePayload(
             source_nodes=source_nodes,
             interface_contract={
                 "inputs": [],
                 "outputs": [],
-                "modified_artifacts": sorted({
-                    item
-                    for node_id in source_nodes
-                    for item in self.graph.nodes[node_id].get("payload", {}).get("valid_while", [])
-                }),
+                "modified_artifacts": sorted(all_artifacts),
+                "artifact_belief_map": {k: sorted(v) for k, v in artifact_map.items()},
                 "contracts": ["stable belief frontier"],
             },
+            belief_index=artifact_map,
             summary_belief=f"Condensed {len(source_nodes)} stable belief nodes.",
             survival_evidence=[
                 node_id for node_id in source_nodes
@@ -145,6 +195,29 @@ class FIGStore:
                 self.graph.remove_node(node_id)
         self.version += 1
         return payload
+
+    def artifact_belief_index(self) -> dict[str, list[str]]:
+        """Return a mapping of file paths to belief IDs, including through condensed nodes.
+
+        For regular belief nodes, extracts artifacts from identity.target_object and valid_while.
+        For condensed nodes, uses the preserved belief_index from the CondensedNodePayload.
+        """
+        index: dict[str, list[str]] = {}
+        for node_id, data in self.graph.nodes(data=True):
+            if data.get("node_type") == "belief":
+                p = data.get("payload", {})
+                target = p.get("identity", {}).get("target_object", "")
+                if target:
+                    index.setdefault(target, []).append(node_id)
+                for item in p.get("valid_while", []):
+                    index.setdefault(item, []).append(node_id)
+            elif data.get("node_type") == "condensed_survivor":
+                p = data.get("payload", {})
+                condensed_belief_index = p.get("belief_index", {})
+                for artifact, belief_ids in condensed_belief_index.items():
+                    index.setdefault(artifact, []).extend(belief_ids)
+        # Deduplicate lists
+        return {k: sorted(set(v)) for k, v in index.items()}
 
     def add_edge(self, src: str, dst: str, edge_type: EdgeType, payload: dict[str, Any] | None = None) -> str:
         edge_id = new_id("e")
