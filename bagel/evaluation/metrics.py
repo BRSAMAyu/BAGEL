@@ -80,6 +80,10 @@ def compute_single_run_metrics(run_dir: Path) -> dict[str, Any]:
         "frontier_size": stored.get("frontier_size", 0),
         "graph_query_latency": stored.get("graph_query_latency", 0.0),
         "condensed_nodes": stored.get("condensed_nodes", 0),
+        "model_capability_suspected": stored.get("model_capability_suspected", False),
+        "patch_applies_cleanly": stored.get("patch_applies_cleanly", False),
+        "patch_target_tests_pass": stored.get("patch_target_tests_pass", False),
+        "patch_no_forbidden_files": stored.get("patch_no_forbidden_files", True),
     }
 
     # Derive patch complexity from diff hunks.

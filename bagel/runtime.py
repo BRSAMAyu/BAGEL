@@ -13,6 +13,7 @@ from bagel.agents.executor import DeterministicExecutor
 from bagel.agents.model_executor import ModelBackedExecutor
 from bagel.arbiter.arbiter import Arbiter
 from bagel.arbiter.evidence_matrix import EvidenceMatrixBuilder
+from bagel.arbiter.fidelity import compute_fidelity
 from bagel.arbiter.feedback_shift import estimate_discrete_tvd, estimate_improve, estimate_interventional_feedback_shift
 from bagel.arbiter.safe_revision import SafeRevisionChecker
 from bagel.audit.committee import AuditCommittee
@@ -148,6 +149,12 @@ class BagelRuntime:
             "frontier_size": 0,
             "graph_query_latency": 0.0,
             "condensed_nodes": 0,
+            "wasted_retries": 0,
+            "total_retries": 0,
+            "model_capability_suspected": False,
+            "patch_applies_cleanly": False,
+            "patch_target_tests_pass": False,
+            "patch_no_forbidden_files": False,
         }
         # -- Initialization phase --
         self._event(store, run_id, task.task_id, fig, EventType.TaskStarted, task.model_dump(mode="json"), actor="runtime")
@@ -407,6 +414,8 @@ class BagelRuntime:
         # Apply patch
         patch_result = self.sandbox.apply_patch(repair_action.patch or "", workspace.root, workspace.sandbox_logs_dir)
         metrics["tool_call_count"] += 1
+        if patch_result.exit_code == 0:
+            metrics["patch_applies_cleanly"] = True
         self._event(store, run_id, task.task_id, fig, EventType.ActionExecuted, {**repair_action.model_dump(mode="json"), "patch_exit_code": patch_result.exit_code}, actor="sandbox")
         if patch_result.exit_code != 0:
             feedback = FeedbackNode(
@@ -428,10 +437,20 @@ class BagelRuntime:
 
         feedback = self.sandbox.run_tests(task.test_command, workspace.root, workspace.sandbox_logs_dir, related_actions=[repair_action.action_id], timeout=self.config.probe.timeout_seconds)
         metrics["tool_call_count"] += 1
+        if feedback.result == "passed":
+            metrics["patch_target_tests_pass"] = True
         fig.add_feedback(feedback)
         self._event(store, run_id, task.task_id, fig, EventType.FeedbackReceived, feedback.model_dump(mode="json"), actor="sandbox")
         self._event(store, run_id, task.task_id, fig, EventType.SignalQualityLabeled, {"feedback_id": feedback.feedback_id, "signal_quality": feedback.signal_quality}, actor="sandbox")
         self._record_feedback_shift_metric(store, run_id, task, fig, metrics, prev_feedback, feedback)
+        # Track wasted retries: retry that didn't reduce failures or change entropy
+        if feedback.result in {"failed", "error", "timeout"} and prev_feedback.result in {"failed", "error", "timeout"}:
+            metrics["total_retries"] = metrics.get("total_retries", 0) + 1
+            prev_units = set(getattr(prev_feedback, "failure_units", []) or [])
+            curr_units = set(getattr(feedback, "failure_units", []) or [])
+            ifs = estimate_interventional_feedback_shift([prev_feedback], [feedback])
+            if prev_units == curr_units or ifs < 0.01:
+                metrics["wasted_retries"] = metrics.get("wasted_retries", 0) + 1
         return feedback
 
     def _record_feedback_shift_metric(
@@ -654,6 +673,14 @@ class BagelRuntime:
                         {"probe_id": probe.probe_id, "family": self.probe_degradation.family_key(probe), "action": "skipped"},
                         actor="probe_engine",
                     )
+                    # Mark targeted beliefs as noise_disturbance so they are
+                    # never promoted to attributed/faulty on undecidable probes.
+                    for b_id in probe.target_beliefs:
+                        for active in fig.active_beliefs():
+                            if active.belief_id == b_id and active.lifecycle_state not in {"survived", "retired", "noise_disturbance"}:
+                                updated = active.model_copy(update={"lifecycle_state": "noise_disturbance"})
+                                fig.update_belief(updated)
+                                self._event(store, run_id, task.task_id, fig, EventType.BeliefRevised, {"belief": updated.model_dump(mode="json"), "reason": "undecidable_probe_family_skipped"}, actor="runtime")
                     continue
                 fig.add_probe(probe)
                 self._event(store, run_id, task.task_id, fig, EventType.ProbeProposed, probe.model_dump(mode="json"), actor="probe_engine")
@@ -931,12 +958,45 @@ class BagelRuntime:
     def _finalize(self, success: bool, run_id: str, task: CodingTask, workspace: Workspace, fig: FIGStore, store: SQLiteEventStore, metrics: dict[str, Any], started: float) -> TaskResult:
         metrics["wall_clock_time"] = time.time() - started
         metrics["final_success_rate"] = 1.0 if success else 0.0
-        metrics["patch_correctness"] = success
         metrics["cost_to_success"] = metrics["tool_call_count"] if success else None
 
-        # Compute wasted retry ratio
+        # Compute improved wasted_retry_ratio
+        total_retries = metrics.get("total_retries", 0)
+        wasted_retries = metrics.get("wasted_retries", 0)
+        if total_retries > 0:
+            metrics["wasted_retry_ratio"] = wasted_retries / total_retries
+        else:
+            iterations = metrics.get("iterations", 0)
+            metrics["wasted_retry_ratio"] = max(0, iterations - (1 if success else 0)) / max(1, iterations)
+
+        # Multi-level patch_correctness
+        patch_applies = metrics.get("patch_applies_cleanly", False)
+        target_tests_pass = metrics.get("patch_target_tests_pass", False)
+        no_forbidden = metrics.get("patch_no_forbidden_files", True)
+        if success:
+            metrics["patch_correctness"] = True
+            metrics["patch_applies_cleanly"] = True
+            metrics["patch_target_tests_pass"] = True
+            metrics["patch_no_forbidden_files"] = True
+        elif patch_applies and target_tests_pass and no_forbidden:
+            metrics["patch_correctness"] = True
+        else:
+            metrics["patch_correctness"] = False
+
+        # Model capability suspected detection
         iterations = metrics.get("iterations", 0)
-        metrics["wasted_retry_ratio"] = max(0, iterations - (1 if success else 0)) / max(1, iterations)
+        max_iterations = self.config.runtime.max_iterations
+        wasted_ratio = metrics["wasted_retry_ratio"]
+        valid_probe_rate = metrics.get("valid_probe_rate", 0.0)
+        if (
+            not success
+            and iterations >= max_iterations * 0.8
+            and wasted_ratio > 0.8
+            and valid_probe_rate > 0.5
+        ):
+            metrics["model_capability_suspected"] = True
+        else:
+            metrics["model_capability_suspected"] = False
 
         # Compute omitted belief precision/recall
         ob_metrics = self._compute_omitted_belief_metrics(fig, success)
