@@ -86,7 +86,7 @@ class BagelRuntime:
         self._model_cost_total = 0.0
         self.budget = TokenBudgetPartition(max_tokens=self.config.runtime.max_tokens, meta_budget_fraction=self.config.runtime.meta_budget_fraction)
         self.event_callback: Callable[[str, dict[str, Any], str | None], None] | None = None
-        self.model_router = ModelRouter(self.config)
+        self.model_router = ModelRouter(self.config)  # Used for routing log + future model selection
         self.lazy_tier_metrics = LazyTierMetrics()
 
     def run_task(self, task: CodingTask) -> TaskResult:

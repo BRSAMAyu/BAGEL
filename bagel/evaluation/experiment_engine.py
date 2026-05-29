@@ -11,11 +11,10 @@ from typing import Any
 
 import yaml
 
-from bagel.config.loader import BagelConfig
-from bagel.evaluation.metrics import compute_metrics, summarize_results
+from bagel.evaluation.metrics import compute_metrics
 from bagel.evaluation.runner import ExperimentRunner
 from bagel.evaluation.statistics import bootstrap_ci, cohens_d, mcnemar_test, paired_win_loss_tie
-from bagel.schemas.task import AgentConfig, TaskResult
+from bagel.schemas.task import AgentConfig, CodingTask, TaskResult
 
 
 # ---------------------------------------------------------------------------
@@ -215,11 +214,13 @@ def compute_cost_curves(results: list[TaskResult], n_buckets: int = 10) -> dict[
 
         points = []
         cumulative_success = 0
+        cumulative_cost = 0
         for i, r in enumerate(sorted_results):
             if r.success:
                 cumulative_success += 1
+            cumulative_cost += r.metrics.get("tool_call_count", 0)
             points.append({
-                "cumulative_cost": r.metrics.get("tool_call_count", 0),
+                "cumulative_cost": cumulative_cost,
                 "cumulative_success_rate": cumulative_success / (i + 1),
                 "cumulative_success": cumulative_success,
                 "n_runs": i + 1,
