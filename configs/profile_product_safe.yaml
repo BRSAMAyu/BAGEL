@@ -1,0 +1,45 @@
+# BAGEL Product-Safe Profile — safe defaults for production use
+# Usage: bagel chat --config configs/profile_product_safe.yaml
+
+runtime:
+  max_iterations: 15
+  max_tokens: 150000
+  max_wall_time_minutes: 30
+  snapshot_isolation: true
+  runs_dir: runs
+  meta_budget_fraction: 0.10
+  profile: safe_mode
+  max_active_beliefs: 32
+  max_active_actions: 48
+  max_frontier_size: 64
+  max_auditor_calls_per_cycle: 2
+  gamma_fig_warning_threshold: 1.0
+
+arbiter:
+  theta_low: 0.5
+  theta_high: 1.0
+  entropy_threshold: 1.0
+  temperature: 1.0
+  alpha_survival: 0.1
+  tau_conflict: 1.5
+
+probe:
+  max_probes_per_failure: 3
+  timeout_seconds: 60
+  require_sanity_check: true
+  preflight_type_profiling: true
+  volatility_reexecutions: 3
+  max_tiebreaker_probes: 2
+
+revision:
+  max_topological_impact: 4
+  cascade_risk_threshold: 0.4
+  lazy_stale_marking: true
+  use_shadow_worktree: true
+  residual_risk_threshold: 0.5
+  verification_quality_default: 0.7
+
+static_analysis:
+  identity_fallback: lexical_structural_hybrid
+  extract_necessity_max_distance: 2
+  extract_necessity_max_new_beliefs: 3

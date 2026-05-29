@@ -1,0 +1,45 @@
+# BAGEL Product-Performance Profile — aggressive for trusted environments
+# Usage: bagel chat --config configs/profile_product_performance.yaml
+
+runtime:
+  max_iterations: 25
+  max_tokens: 300000
+  max_wall_time_minutes: 90
+  snapshot_isolation: true
+  runs_dir: runs
+  meta_budget_fraction: 0.08
+  profile: performance_mode
+  max_active_beliefs: 96
+  max_active_actions: 128
+  max_frontier_size: 192
+  max_auditor_calls_per_cycle: 3
+  gamma_fig_warning_threshold: 1.2
+
+arbiter:
+  theta_low: 0.4
+  theta_high: 0.8
+  entropy_threshold: 0.8
+  temperature: 0.8
+  alpha_survival: 0.3
+  tau_conflict: 1.2
+
+probe:
+  max_probes_per_failure: 4
+  timeout_seconds: 45
+  require_sanity_check: true
+  preflight_type_profiling: true
+  volatility_reexecutions: 2
+  max_tiebreaker_probes: 2
+
+revision:
+  max_topological_impact: 12
+  cascade_risk_threshold: 0.7
+  lazy_stale_marking: true
+  use_shadow_worktree: true
+  residual_risk_threshold: 0.6
+  verification_quality_default: 0.6
+
+static_analysis:
+  identity_fallback: lexical_structural_hybrid
+  extract_necessity_max_distance: 3
+  extract_necessity_max_new_beliefs: 7
