@@ -67,6 +67,17 @@ class BenchmarkRunner:
         -------
         dict with suite_id, results, metrics_table, statistical_report_path.
         """
+        # Parse suite spec once
+        import yaml
+        from bagel.benchmarks.manifest import BenchmarkSuiteSpec
+        spec_data = yaml.safe_load(suite_path.read_text(encoding="utf-8"))
+        spec = BenchmarkSuiteSpec.model_validate(spec_data)
+
+        # Determine adapter from first source format
+        adapter_type = ADAPTER_MAP.get(spec.sources[0].format, SWEBenchAdapter) if spec.sources else SWEBenchAdapter
+        adapter = adapter_type()
+
+        # Load tasks via the standard loader
         tasks, agents, output_path = load_benchmark_suite(suite_path)
         if max_tasks:
             tasks = tasks[:max_tasks]
@@ -87,14 +98,6 @@ class BenchmarkRunner:
         )
         from bagel.evaluation.experiment_engine import write_manifest
         write_manifest(manifest, suite_dir / "manifest.yaml")
-
-        # Determine adapter
-        from bagel.benchmarks.manifest import BenchmarkSuiteSpec
-        import yaml
-        spec_data = yaml.safe_load(suite_path.read_text(encoding="utf-8"))
-        spec = BenchmarkSuiteSpec.model_validate(spec_data)
-        adapter_type = ADAPTER_MAP.get(spec.sources[0].format, SWEBenchAdapter) if spec.sources else SWEBenchAdapter
-        adapter = adapter_type()
 
         # Run tasks
         all_results: list[TaskResult] = []
