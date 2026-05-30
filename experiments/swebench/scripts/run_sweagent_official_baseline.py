@@ -65,7 +65,7 @@ def process_one_instance(instance: dict, config: dict, output_dir: Path) -> None
         info = agent.run(task=instance["problem_statement"])
         exit_status = info.get("exit_status", "completed")
         result = info.get("submission", "")
-        cost = getattr(model, "_cost", 0.0)
+        cost = agent.cost
         try:
             env.cleanup()
         except Exception:

@@ -88,9 +88,9 @@ def run_evaluation(instances_path: str, model_name: str, config_path: str, outpu
             diff_res = env.execute({"command": "git diff"})
             patch_text = diff_res.get("output", "")
 
-            # Collect cost/token stats from model
-            cost = getattr(model, "_cost", 0.0)
-            tokens = getattr(model, "_n_calls", 0)
+            # Collect cost/token stats from agent
+            cost = agent.cost
+            tokens = agent.n_calls
 
             # Cleanup sandbox
             try:

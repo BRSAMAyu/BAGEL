@@ -46,26 +46,26 @@ def _run_single_baseline(
     env,
     task: str,
     agent_config: dict,
-) -> tuple[str, str]:
-    """Run a single baseline and return (patch_text, exit_status)."""
+) -> tuple[str, str, float]:
+    """Run a single baseline and return (patch_text, exit_status, cost)."""
     try:
         if baseline_type == "vanilla":
             agent = VanillaMiniSWEAgent(model, env, **agent_config)
             agent.run(task=task)
             diff_res = env.execute({"command": "git diff"})
-            return diff_res.get("output", ""), "completed"
+            return diff_res.get("output", ""), "completed", agent.cost
 
         elif baseline_type == "react":
             agent = ReActAgent(model, env, **agent_config)
             agent.run(task=task)
             diff_res = env.execute({"command": "git diff"})
-            return diff_res.get("output", ""), "completed"
+            return diff_res.get("output", ""), "completed", agent.cost
 
         elif baseline_type == "reflexion":
             agent = ReflexionAgent(model, env, **agent_config)
             agent.run(task=task, max_attempts=3)
             diff_res = env.execute({"command": "git diff"})
-            return diff_res.get("output", ""), "completed"
+            return diff_res.get("output", ""), "completed", agent.cost
 
         elif baseline_type == "best_of_n":
             sampler = BestOfNSampler(model, env, n=3)
@@ -73,12 +73,12 @@ def _run_single_baseline(
                 task=task,
                 agent_config=agent_config,
             )
-            return best_attempt.get("patch", ""), "completed"
+            return best_attempt.get("patch", ""), "completed", best_attempt.get("cost", 0.0)
 
         else:
-            return "", f"unknown_baseline:{baseline_type}"
+            return "", f"unknown_baseline:{baseline_type}", 0.0
     except Exception as e:
-        return "", type(e).__name__
+        return "", type(e).__name__, 0.0
 
 
 def run_baseline_batch(
@@ -122,13 +122,11 @@ def run_baseline_batch(
             model = get_model(config=model_config)
             env = get_environment(env_config)
 
-            patch_text, exit_status = _run_single_baseline(
+            patch_text, exit_status, cost = _run_single_baseline(
                 baseline_type, model, env,
                 inst.get("problem_statement", ""),
                 AGENT_CONFIG,
             )
-
-            cost = getattr(model, "_cost", 0.0)
 
             try:
                 env.cleanup()
