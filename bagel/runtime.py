@@ -291,6 +291,11 @@ class BagelRuntime:
             if decision.decision == "broader_retry":
                 self._event(store, run_id, task.task_id, fig, EventType.IterationEnded, {"iteration": iteration, "decision": "broader_retry"}, actor="runtime")
                 # Refresh beliefs, then attempt repair with the new perspective
+                broader_config = self._route_model_config(
+                    "executor", task, workspace, store, fig, run_id, "broader_retry", metrics
+                )
+                if broader_config is not None and isinstance(self.executor, ModelBackedExecutor):
+                    self.executor.role_config = broader_config
                 belief = self.executor.propose_initial_belief(task, fig)
                 fig.add_belief(belief)
                 self._event(store, run_id, task.task_id, fig, EventType.BeliefCommitted, belief.model_dump(mode="json"), actor="executor")
@@ -341,6 +346,12 @@ class BagelRuntime:
 
             self._event(store, run_id, task.task_id, fig, EventType.IterationEnded, {"iteration": iteration, "decision": decision.decision, "feedback_result": feedback.result}, actor="runtime")
 
+            # Constrain active graph growth during intermediate cycles
+            condensed = fig.condense_stable_frontier(max_nodes=self.config.runtime.max_frontier_size)
+            if condensed:
+                metrics["condensed_nodes"] = metrics.get("condensed_nodes", 0) + len(condensed.source_nodes)
+                self._event(store, run_id, task.task_id, fig, EventType.CondensedSubgraphCreated, condensed.model_dump(mode="json"), actor="graph")
+
         # -- Finalization: retire all remaining active beliefs on failure --
         if not done:
             for active in fig.active_beliefs():
@@ -374,6 +385,8 @@ class BagelRuntime:
         executor_config = self._route_model_config(
             "executor", task, workspace, store, fig, run_id, "repair", metrics
         )
+        if executor_config is not None and isinstance(self.executor, ModelBackedExecutor):
+            self.executor.role_config = executor_config
         augmented_executor = None
         if not executor_config or not executor_config.enabled:
             repair_action = self.executor.propose_repair_action(
@@ -487,8 +500,8 @@ class BagelRuntime:
         self._event(store, run_id, task.task_id, fig, EventType.SignalQualityLabeled, {"feedback_id": feedback.feedback_id, "signal_quality": feedback.signal_quality}, actor="sandbox")
         self._record_feedback_shift_metric(store, run_id, task, fig, metrics, prev_feedback, feedback)
         # Track wasted retries: retry that didn't reduce failures or change entropy
-        if feedback.result in {"failed", "error", "timeout"} and prev_feedback.result in {"failed", "error", "timeout"}:
-            metrics["total_retries"] = metrics.get("total_retries", 0) + 1
+        metrics["total_retries"] = metrics.get("total_retries", 0) + 1
+        if feedback.result in {"failed", "error", "timeout"} and prev_feedback and prev_feedback.result in {"failed", "error", "timeout"}:
             prev_units = set(getattr(prev_feedback, "failure_units", []) or [])
             curr_units = set(getattr(feedback, "failure_units", []) or [])
             ifs = estimate_interventional_feedback_shift([prev_feedback], [feedback])
@@ -741,16 +754,30 @@ class BagelRuntime:
 
         omitted = self.static.extract_necessity(workspace.root, task.target_files, None, self.config.static_analysis.extract_necessity_max_new_beliefs)
         patch_diff = self.workspace_manager.final_diff(workspace.root, base_ref=workspace.initial_commit)
-        shadow = self.projector.project(
-            snapshot,
-            omitted_belief_anchors=omitted,
-            patch_diff_fingerprints=[{"sha256": sha256_text(patch_diff), "bytes": len(patch_diff.encode("utf-8"))}],
-            ast_summary=self.static.ast_summary(workspace.root, task.target_files),
-            dataflow_summary=self.static.dataflow_summary(workspace.root, task.target_files),
-            workspace=workspace.root,
-            target_files=task.target_files,
-            patch_text=patch_diff if patch_diff else None,
-        )
+        if not getattr(self.config.static_analysis, "shadow_graph_projection", True):
+            from bagel.graph.shadow_projector import ShadowFingerprintGraph
+            shadow = ShadowFingerprintGraph(
+                snapshot_id=snapshot.snapshot_id,
+                beliefs=[],
+                actions=[],
+                feedback=[],
+                edges=[],
+                patch_diffs=[],
+                ast_summary={},
+                necessity_candidates=[],
+                context_note="Flat empty shadow graph (shadow_graph_projection disabled)"
+            )
+        else:
+            shadow = self.projector.project(
+                snapshot,
+                omitted_belief_anchors=omitted,
+                patch_diff_fingerprints=[{"sha256": sha256_text(patch_diff), "bytes": len(patch_diff.encode("utf-8"))}],
+                ast_summary=self.static.ast_summary(workspace.root, task.target_files),
+                dataflow_summary=self.static.dataflow_summary(workspace.root, task.target_files),
+                workspace=workspace.root,
+                target_files=task.target_files,
+                patch_text=patch_diff if patch_diff else None,
+            )
         (workspace.shadow_graphs_dir / f"{shadow.snapshot_id}.json").write_text(shadow.model_dump_json(indent=2), encoding="utf-8")
         self._event(store, run_id, task.task_id, fig, EventType.ShadowGraphProjected, shadow.model_dump(mode="json"), actor="graph")
         bridge = self._maybe_create_causal_bridge(feedback, fig)
@@ -852,6 +879,10 @@ class BagelRuntime:
                     prioritized.append(extra)
                 deduped = prioritized + remaining
                 probe_limit = max(probe_limit, len(prioritized))
+            if getattr(self.config.probe, "probe_mode", "adversarial") == "random":
+                import random
+                rng = random.Random(task.task_id + str(feedback.feedback_id))
+                rng.shuffle(deduped)
             for probe in deduped[:probe_limit]:
                 if self.probe_degradation.should_skip(probe):
                     self._event(
@@ -1121,11 +1152,22 @@ class BagelRuntime:
                 "mean_faulty_rank": None,
             }
         ranked = decisions[-1].get("ranked_beliefs", [])
-        belief_payloads = {
-            data.get("payload", {}).get("belief_id"): data.get("payload", {})
-            for _, data in fig.graph.nodes(data=True)
-            if data.get("node_type") == "belief"
-        }
+        # Limit belief search to the affected subgraph for more accurate attribution metrics
+        affected = fig.affected_subgraph(expected)
+        belief_payloads: dict[str, dict[str, Any]] = {}
+        for node_id in affected.nodes:
+            data = affected.nodes[node_id]
+            if data.get("node_type") == "belief":
+                bid = data.get("payload", {}).get("belief_id")
+                if bid:
+                    belief_payloads[bid] = data.get("payload", {})
+        if not belief_payloads:
+            # Fall back to full graph if affected_subgraph is empty
+            belief_payloads = {
+                data.get("payload", {}).get("belief_id"): data.get("payload", {})
+                for _, data in fig.graph.nodes(data=True)
+                if data.get("node_type") == "belief"
+            }
         matching_rank: int | None = None
         for index, row in enumerate(ranked, start=1):
             belief_id = row.get("belief_id")
@@ -1159,19 +1201,90 @@ class BagelRuntime:
             iterations = metrics.get("iterations", 0)
             metrics["wasted_retry_ratio"] = max(0, iterations - (1 if success else 0)) / max(1, iterations)
 
-        # Multi-level patch_correctness
+        # 1. Compute regression rate and condense stable frontier upfront
+        if success:
+            metrics["regression_breakage_rate"] = 0.0
+            condensed = fig.condense_stable_frontier(max_nodes=32)
+            if condensed:
+                metrics["condensed_nodes"] = len(condensed.source_nodes)
+                self._event(store, run_id, task.task_id, fig, EventType.CondensedSubgraphCreated, condensed.model_dump(mode="json"), actor="graph")
+        else:
+            feedbacks = []
+            from bagel.schemas.feedback import FeedbackNode as _FB
+            from pydantic import TypeAdapter
+            _fb_adapter = TypeAdapter(_FB)
+            for _, data in fig.graph.nodes(data=True):
+                if data.get("node_type") == "feedback":
+                    try:
+                        feedbacks.append(_fb_adapter.validate_python(data["payload"]))
+                    except Exception:
+                        pass
+            feedbacks = sorted(feedbacks, key=lambda f: f.feedback_id)
+
+            had_pass = False
+            regressions = 0
+            total_after_pass = 0
+            for fb in feedbacks:
+                if fb.result == "passed":
+                    had_pass = True
+                elif fb.result == "failed" and had_pass:
+                    regressions += 1
+                if had_pass:
+                    total_after_pass += 1
+            metrics["regression_breakage_rate"] = regressions / max(1, total_after_pass) if had_pass else 0.0
+
+        # 2. Extract final patch upfront
+        final_patch = ""
+        patch_path = workspace.run_dir / "final.patch"
+        try:
+            final_patch = self.workspace_manager.export_patch(workspace.root, patch_path, base_ref=workspace.initial_commit)
+        except Exception:
+            pass
+
+        # Helper to check if patch is syntax-only (comments, docstrings, formatting only)
+        def is_syntax_only_patch(diff_text: str) -> bool:
+            if not diff_text or not diff_text.strip():
+                return True
+            has_functional_change = False
+            for line in diff_text.splitlines():
+                if (line.startswith("+") and not line.startswith("+++")) or (line.startswith("-") and not line.startswith("---")):
+                    content = line[1:].strip()
+                    if not content:
+                        continue
+                    if content.startswith("#"):
+                        continue
+                    if content.startswith('"""') or content.startswith("'''") or content.endswith('"""') or content.endswith("'''"):
+                        continue
+                    has_functional_change = True
+                    break
+            return not has_functional_change
+
+        # 3. Rigorous multi-level patch correctness validation
         patch_applies = metrics.get("patch_applies_cleanly", False)
         target_tests_pass = metrics.get("patch_target_tests_pass", False)
         no_forbidden = metrics.get("patch_no_forbidden_files", True)
-        if success:
-            metrics["patch_correctness"] = True
-            metrics["patch_applies_cleanly"] = True
-            metrics["patch_target_tests_pass"] = True
-            metrics["patch_no_forbidden_files"] = True
-        elif patch_applies and target_tests_pass and no_forbidden:
-            metrics["patch_correctness"] = True
-        else:
+        regression_breakage = metrics.get("regression_breakage_rate", 0.0) > 0.0
+
+        if not final_patch or not final_patch.strip():
+            # empty patch is false
             metrics["patch_correctness"] = False
+        elif regression_breakage:
+            # hidden regression is false
+            metrics["patch_correctness"] = False
+        elif is_syntax_only_patch(final_patch) and (not success or not target_tests_pass):
+            # syntax-only false if tests fail
+            metrics["patch_correctness"] = False
+        else:
+            # passing patch true / multi-level check on other cases
+            if success:
+                metrics["patch_correctness"] = True
+                metrics["patch_applies_cleanly"] = True
+                metrics["patch_target_tests_pass"] = True
+                metrics["patch_no_forbidden_files"] = True
+            elif patch_applies and target_tests_pass and no_forbidden:
+                metrics["patch_correctness"] = True
+            else:
+                metrics["patch_correctness"] = False
 
         # Model capability suspected detection
         iterations = metrics.get("iterations", 0)
@@ -1205,45 +1318,6 @@ class BagelRuntime:
         metrics["lazy_tier_activations"] = self.lazy_tier_metrics.to_dict()
         metrics["routing_log"] = self.model_router.log.to_json()
         metrics.update(self._compute_attribution_success_metrics(task, fig, store, run_id))
-
-        if success:
-            metrics["regression_breakage_rate"] = 0.0
-            condensed = fig.condense_stable_frontier(max_nodes=32)
-            if condensed:
-                metrics["condensed_nodes"] = len(condensed.source_nodes)
-                self._event(store, run_id, task.task_id, fig, EventType.CondensedSubgraphCreated, condensed.model_dump(mode="json"), actor="graph")
-        else:
-            feedbacks = []
-            from bagel.schemas.feedback import FeedbackNode as _FB
-            from pydantic import TypeAdapter
-            _fb_adapter = TypeAdapter(_FB)
-            for _, data in fig.graph.nodes(data=True):
-                if data.get("node_type") == "feedback":
-                    try:
-                        feedbacks.append(_fb_adapter.validate_python(data["payload"]))
-                    except Exception:
-                        pass
-            feedbacks = sorted(feedbacks, key=lambda f: f.feedback_id)
-
-            had_pass = False
-            regressions = 0
-            total_after_pass = 0
-            for fb in feedbacks:
-                if fb.result == "passed":
-                    had_pass = True
-                elif fb.result == "failed" and had_pass:
-                    regressions += 1
-                if had_pass:
-                    total_after_pass += 1
-            metrics["regression_breakage_rate"] = regressions / max(1, total_after_pass) if had_pass else 0.0
-
-        final_patch = ""
-        report_path = workspace.run_dir / "final_report.md"
-        try:
-            patch_path = workspace.run_dir / "final.patch"
-            final_patch = self.workspace_manager.export_patch(workspace.root, patch_path, base_ref=workspace.initial_commit)
-        except Exception:
-            pass
 
         try:
             metrics_path = workspace.run_dir / "metrics.json"

@@ -84,7 +84,7 @@ class FIGStore:
             self.version += 1
 
     def expand_condensed(self, condensed_id: str) -> list[str]:
-        """Restore a condensed node's source nodes into the active graph."""
+        """Restore a condensed node's source nodes into the active graph and remove the condensed node."""
         if condensed_id not in self.graph:
             return []
         data = self.graph.nodes[condensed_id]
@@ -105,12 +105,11 @@ class FIGStore:
             attrs = record.get("attrs", {})
             if src in self.graph and dst in self.graph:
                 self.graph.add_edge(src, dst, key=key, **attrs)
-        for node_id in source_ids:
-            if node_id in self.graph:
-                self.graph.add_edge(condensed_id, node_id, edge_type="condensed_from", payload={})
-        data["status"] = "expanded"
+        if condensed_id in self.graph:
+            self.graph.remove_node(condensed_id)
         self.version += 1
         return source_ids
+
 
     def add_action(self, action: ActionProposal) -> None:
         self._add_node(action.action_id, "action", action.status, action.model_dump(mode="json"))
@@ -309,7 +308,12 @@ class FIGStore:
                         expanded.add(dep)
 
         sliced = FIGStore()
-        sliced.graph = self.graph.subgraph(list(expanded)).copy()
+        for node_id in expanded:
+            if node_id in self.graph:
+                sliced.graph.add_node(node_id, **self.graph.nodes[node_id])
+        for u, v, key, data in self.graph.edges(data=True, keys=True):
+            if u in expanded and v in expanded:
+                sliced.graph.add_edge(u, v, key=key, **data)
         sliced.version = self.version
         return sliced
 

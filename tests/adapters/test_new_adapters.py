@@ -245,4 +245,7 @@ def test_webarena_adapter(tmp_path: Path) -> None:
     result = adapter.extract_result(workspace, task)
     assert "resolved" in result
     assert result["metrics"]["task_type"] == "web_navigation"
+    # WebArena simulation requires external browser automation infrastructure
+    with pytest.raises(NotImplementedError):
+        adapter._run_simulation(workspace, task)
     assert result["metrics"]["evaluator_type"] == "url_match"

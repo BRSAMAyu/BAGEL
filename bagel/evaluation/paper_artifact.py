@@ -123,18 +123,21 @@ def generate_latex_table(
 def generate_ablation_table(
     baseline_results: list[dict[str, Any]],
     ablation_results: dict[str, list[dict[str, Any]]],
+    pairwise_comparisons: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """Generate Markdown ablation comparison table.
 
-    Columns: Variant | Rate | Delta | McNemar p | Cohen's d
+    Columns: Variant | Rate | Δ Rate | McNemar p | Holm-adj p | Cohen's d
+
+    pairwise_comparisons: if provided, Holm-Bonferroni adjusted p-values are used.
     """
     baseline_solved = sum(1 for r in baseline_results if _is_success(r))
     baseline_total = len(baseline_results)
     baseline_rate = baseline_solved / baseline_total if baseline_total > 0 else 0.0
     baseline_by_task = {r.get("task_id"): _is_success(r) for r in baseline_results}
 
-    lines = ["| Variant | Rate | Δ Rate | McNemar p | Cohen's d |",
-             "|---------|------|--------|-----------|-----------|"]
+    lines = ["| Variant | Rate | Δ Rate | McNemar p | Holm-adj p | Cohen's d |",
+             "|---------|------|--------|-----------|------------|-----------|"]
 
     for variant, results in sorted(ablation_results.items()):
         solved = sum(1 for r in results if _is_success(r))
@@ -155,8 +158,14 @@ def generate_ablation_table(
         v_success = [1.0 if p[1] else 0.0 for p in pairs]
         d = cohens_d(b_success, v_success) if len(b_success) >= 2 else 0.0
 
+        # Holm-Bonferroni adjusted p (from pre-computed pairwise comparisons)
+        holm_adj = None
+        if pairwise_comparisons and variant in pairwise_comparisons:
+            holm_adj = pairwise_comparisons[variant].get("holm_bonferroni_adjusted", p_val)
+
         sig = "*" if p_val < 0.05 else ""
-        lines.append(f"| {variant} | {rate:.1%} | {delta:+.1%} | {p_val:.3f}{sig} | {d:.2f} |")
+        holm_str = f"{holm_adj:.3f}*" if holm_adj is not None and holm_adj < 0.05 else (f"{holm_adj:.3f}" if holm_adj is not None else "—")
+        lines.append(f"| {variant} | {rate:.1%} | {delta:+.1%} | {p_val:.3f}{sig} | {holm_str} | {d:.2f} |")
 
     return "\n".join(lines)
 

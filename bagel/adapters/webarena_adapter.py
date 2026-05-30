@@ -46,7 +46,22 @@ class WebArenaAdapter(BaseAdapter):
         evaluator_type = eval_spec.get("evaluator_type", "string_match")
         eval_info = eval_spec.get("eval_info", {})
 
-        simulation_result = self._run_simulation(workspace, task)
+        try:
+            simulation_result = self._run_simulation(workspace, task)
+        except NotImplementedError:
+            return {
+                "resolved": False,
+                "patch": "",
+                "metrics": {
+                    "end_to_end_success": False,
+                    "steps_completed": 0,
+                    "steps_total": 0,
+                    "dead_ends": 0,
+                    "evaluator_type": evaluator_type,
+                    "task_type": "web_navigation",
+                    "simulation_status": "not_implemented",
+                },
+            }
 
         return {
             "resolved": simulation_result["success"],
@@ -62,11 +77,8 @@ class WebArenaAdapter(BaseAdapter):
         }
 
     def _run_simulation(self, workspace: Path, task: CodingTask) -> dict[str, Any]:
-        return {
-            "success": False,
-            "steps_completed": 0,
-            "steps_total": 0,
-            "dead_ends": 0,
-            "note": "WebArena simulation requires Docker environment. "
-                    "Use bagel genesis benchmarks run-webarena-simulation for full validation.",
-        }
+        raise NotImplementedError(
+            "WebArena simulation requires external browser automation infrastructure "
+            "(Playwright + WebArena environment). Use `bagel genesis benchmarks run-webarena-simulation` "
+            "for full validation when the WebArena Docker environment is available."
+        )
