@@ -479,9 +479,28 @@ class WorkspaceManager:
         return result
 
     def final_diff(self, workspace: Path, base_ref: str = "HEAD") -> str:
-        committed = self._run_git(workspace, ["diff", f"{base_ref}..HEAD"]).stdout
-        uncommitted = self._run_git(workspace, ["diff", "HEAD"]).stdout
+        committed = ""
+        if self._is_valid_ref(workspace, base_ref):
+            try:
+                committed = self._run_git(workspace, ["diff", f"{base_ref}..HEAD"]).stdout
+            except RuntimeError:
+                committed = ""
+        else:
+            try:
+                committed = self._run_git(workspace, ["diff", "HEAD"]).stdout
+            except RuntimeError:
+                committed = ""
+        try:
+            uncommitted = self._run_git(workspace, ["diff", "HEAD"]).stdout
+        except RuntimeError:
+            uncommitted = ""
         return committed + uncommitted
+
+    def _is_valid_ref(self, workspace: Path, ref: str) -> bool:
+        if not ref:
+            return False
+        result = self._run_git(workspace, ["rev-parse", "--verify", ref], check=False)
+        return result.returncode == 0 and bool(result.stdout.strip())
 
     def export_patch(self, workspace: Path, path: Path, base_ref: str = "HEAD") -> str:
         diff = self.final_diff(workspace, base_ref=base_ref)
