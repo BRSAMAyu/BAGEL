@@ -82,6 +82,13 @@ class AuditCommittee:
     # Audit execution
     # ------------------------------------------------------------------
 
+    def _apply_omitted_audit_filter(self, shadow_graph: Any) -> None:
+        if self.config is not None:
+            static_analysis = getattr(self.config, "static_analysis", None)
+            if static_analysis is not None and not getattr(static_analysis, "omitted_audit_enabled", True):
+                if shadow_graph is not None and hasattr(shadow_graph, "necessity_candidates"):
+                    shadow_graph.necessity_candidates = []
+
     def run_audit(
         self,
         shadow_graph: Any,
@@ -103,6 +110,7 @@ class AuditCommittee:
           - "adversarial": adversarial result (AdversarialAuditorResult or None)
           - "triggered_adversarial": bool
         """
+        self._apply_omitted_audit_filter(shadow_graph)
         # Resolve feedback_id for repeat tracking
         fid = feedback_id
         if not fid and feedback is not None and hasattr(feedback, "feedback_id"):
@@ -131,6 +139,7 @@ class AuditCommittee:
         The adversarial auditor receives the primary's candidate faulty beliefs
         and evidence cells so it can specifically challenge them.
         """
+        self._apply_omitted_audit_filter(shadow_graph)
         # Primary audit
         primary_result = self.primary.audit(shadow_graph)
 
@@ -166,6 +175,7 @@ class AuditCommittee:
         graph: Any,
     ) -> dict[str, Any]:
         """Run only primary audit (adversarial not triggered)."""
+        self._apply_omitted_audit_filter(shadow_graph)
         result = self.primary.audit(shadow_graph)
         return {
             "primary": result,

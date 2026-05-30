@@ -76,6 +76,8 @@ class RepoBrain:
         self._test_impacts: list[CoverageLink] = []
         self._index_version: int = 0
         self._last_full_index: float = 0.0
+        self._churn_tracker: dict[str, int] = {}
+        self.risk_map: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------
     # Indexing
@@ -168,6 +170,7 @@ class RepoBrain:
         }
 
     def _index_file(self, path: Path, rel: str, lang: str) -> FileIndex:
+        self._churn_tracker[rel] = self._churn_tracker.get(rel, 0) + 1
         sha = sha256_file(path)
         idx = FileIndex(
             path=rel,
@@ -289,6 +292,9 @@ class RepoBrain:
                             tested_symbols=tuple(tested[1]),
                         ))
 
+        # Rebuild Layer 6 Risk Map
+        self.risk_map = self.build_risk_map()
+
     def _resolve_import(self, module: str, from_file: str) -> str | None:
         """Resolve a module name to a file path in the index."""
         candidates = [
@@ -348,6 +354,122 @@ class RepoBrain:
             if changed_set & set(ti.tested_files):
                 impacted.append(ti)
         return impacted
+
+    def hybrid_search(self, query: str, top_k: int = 5) -> list[dict[str, Any]]:
+        """Perform a hybrid search combining BM25, symbol matching, and character 3-gram pseudo-vectors."""
+        if not query.strip():
+            return []
+
+        query_terms = [t.lower() for t in query.split() if len(t) >= 2]
+        if not query_terms:
+            query_terms = [query.lower()]
+
+        # Compute character 3-grams for pseudo-semantic vectors
+        def get_3grams(text: str) -> dict[str, int]:
+            grams = {}
+            for i in range(len(text) - 2):
+                gram = text[i:i+3].lower()
+                grams[gram] = grams.get(gram, 0) + 1
+            return grams
+
+        query_grams = get_3grams(query)
+
+        scores = {}
+        for rel_path, file_idx in self.files.items():
+            # Load file content
+            content = ""
+            full_path = self.root / rel_path
+            if full_path.exists():
+                try:
+                    content = full_path.read_text(encoding="utf-8")
+                except Exception:
+                    pass
+
+            # 1. Lexical score (BM25-like)
+            lexical_score = 0.0
+            content_lower = content.lower()
+            path_lower = rel_path.lower()
+
+            for term in query_terms:
+                tf = content_lower.count(term)
+                path_boost = 10.0 if term in path_lower else 0.0
+                lexical_score += (tf / (tf + 1.5 + 0.75 * (len(content) / 1000 + 1))) + path_boost
+
+            # 2. Symbol score
+            symbol_score = 0.0
+            for sym in file_idx.symbols:
+                sym_name_lower = sym.name.lower()
+                for term in query_terms:
+                    if term == sym_name_lower:
+                        symbol_score += 5.0
+                    elif term in sym_name_lower:
+                        symbol_score += 1.0
+
+            # 3. Vector similarity (pseudo-semantic 3-gram cosine similarity)
+            vector_score = 0.0
+            if query_grams:
+                doc_grams = get_3grams(content + " " + rel_path)
+                dot_product = sum(query_grams[g] * doc_grams.get(g, 0) for g in query_grams)
+                query_norm = sum(v ** 2 for v in query_grams.values()) ** 0.5
+                doc_norm = sum(v ** 2 for v in doc_grams.values()) ** 0.5
+                if query_norm > 0 and doc_norm > 0:
+                    vector_score = dot_product / (query_norm * doc_norm)
+
+            total_score = 0.4 * lexical_score + 0.3 * symbol_score + 0.3 * (vector_score * 100.0)
+            if total_score > 0:
+                scores[rel_path] = {
+                    "file": rel_path,
+                    "score": round(total_score, 4),
+                    "lexical_score": round(lexical_score, 4),
+                    "symbol_score": round(symbol_score, 4),
+                    "vector_score": round(vector_score, 4),
+                }
+
+        sorted_results = sorted(scores.values(), key=lambda x: x["score"], reverse=True)
+        return sorted_results[:top_k]
+
+    def build_risk_map(self) -> dict[str, dict[str, Any]]:
+        """Compute Layer 6 Artifact Risk Map containing criticality, blast_radius, churn, test_coverage, and security_sensitivity."""
+        risk_map = {}
+        for rel_path, file_idx in self.files.items():
+            direct_deps = self.dependents_of(rel_path)
+            criticality = len(direct_deps)
+
+            blast_radius = len(self.transitive_dependents(rel_path))
+
+            churn = self._churn_tracker.get(rel_path, 1)
+
+            test_links = [ti for ti in self._test_impacts if rel_path in ti.tested_files]
+            tested_symbols = set()
+            for tl in test_links:
+                tested_symbols.update(tl.tested_symbols)
+
+            file_symbols = {s.name for s in file_idx.symbols if not s.name.startswith("_")}
+            if not file_symbols:
+                test_coverage = 1.0
+            else:
+                covered = file_symbols & tested_symbols
+                test_coverage = len(covered) / len(file_symbols)
+
+            security_terms = {"auth", "crypto", "login", "key", "token", "policy", "security", "pass", "secret", "private"}
+            path_lower = rel_path.lower()
+            security_sensitivity = 0.0
+            if any(term in path_lower for term in security_terms):
+                security_sensitivity += 5.0
+
+            for imp in file_idx.imports:
+                if any(term in imp.target_module.lower() for term in security_terms):
+                    security_sensitivity += 2.0
+
+            risk_map[rel_path] = {
+                "criticality": criticality,
+                "blast_radius": blast_radius,
+                "churn": churn,
+                "test_coverage": round(test_coverage, 4),
+                "security_sensitivity": security_sensitivity,
+                "overall_risk": round(0.2 * criticality + 0.2 * blast_radius + 0.2 * churn + 0.2 * (1.0 - test_coverage) * 10.0 + 0.2 * security_sensitivity, 4)
+            }
+        return risk_map
 
     def file_stats(self) -> dict[str, Any]:
         """Return aggregate codebase statistics."""
@@ -471,6 +593,8 @@ class RepoBrain:
             "root": str(self.root),
             "index_version": self._index_version,
             "last_full_index": self._last_full_index,
+            "churn_tracker": self._churn_tracker,
+            "risk_map": self.risk_map,
             "files": {
                 rel: {
                     "path": f.path,
@@ -536,6 +660,8 @@ class RepoBrain:
             )
             self.files[rel] = idx
 
+        self._churn_tracker = data.get("churn_tracker", {})
+        self.risk_map = data.get("risk_map", {})
         self._index_version = data.get("index_version", 0)
         self._last_full_index = data.get("last_full_index", 0.0)
         self._rebuild_derived_indexes()

@@ -27,12 +27,12 @@ class BeliefCard(Static):
 
         # Cycle states with pretty colors
         for b in beliefs:
-            state = str(b.state.value).upper()
-            color = "green" if "SURVIVED" in state else "yellow" if "CHALLENGED" in state else "red" if "FALSIFIED" in state else "cyan"
+            state = str(b.lifecycle_state).upper()
+            color = "green" if "SURVIVED" in state else "yellow" if "CHALLENGED" in state else "red" if "RETIRED" in state else "cyan"
             table.add_row(
                 b.belief_id,
                 f"[{color}]{state}[/{color}]",
-                b.description,
+                b.claim,
             )
 
         self.update(Panel(table, title="FIG Active Beliefs", border_style="cyan"))

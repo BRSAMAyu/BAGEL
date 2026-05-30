@@ -291,6 +291,14 @@ def test_cost_guard_no_spike_on_empty_history():
     assert guard2.check(0.50) == CostAction.ALLOW  # no history, no spike baseline
 
 
+def test_cost_guard_suppresses_tiny_spike_noise():
+    guard = CostGuard(spike_ratio=3.0, min_spike_warn_usd=0.01)
+    for _ in range(5):
+        guard.record(0.00001)
+
+    assert guard.check(0.0005) == CostAction.ALLOW
+
+
 # ---------------------------------------------------------------------------
 # CostGuard: BLOCK
 # ---------------------------------------------------------------------------

@@ -135,6 +135,19 @@ class TestPromptCompiler:
         all_layers = result.all_layers()
         assert all_layers == result.stable_layers + result.semi_stable_layers + result.volatile_layers
 
+    def test_compile_auto_reinjection_on_drift(self):
+        pc = self._make_compiler()
+        result = pc.compile(
+            **self._default_compile_kwargs(
+                task="Fix bug",
+                critical_facts={
+                    "mpd_blocking_issues": "CRITICAL_ISSUE_XYZ",
+                }
+            )
+        )
+        assert "CRITICAL_ISSUE_XYZ" in result.full_text()
+
+
 
 # ---------------------------------------------------------------------------
 # ContextDriftDetector tests

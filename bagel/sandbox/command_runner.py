@@ -251,12 +251,16 @@ class LocalSandbox:
         duration_ms = int((time.time() - started) * 1000)
         artifact_snapshot = self._snapshot_artifacts(cwd, logs_dir) if logs_dir else None
 
+        from bagel.security.secret_redaction import redact_secrets
+        redacted_stdout = redact_secrets(stdout)
+        redacted_stderr = redact_secrets(stderr)
+
         result = CommandResult(
             command=command,
             cwd=str(cwd),
             exit_code=exit_code,
-            stdout=stdout,
-            stderr=stderr,
+            stdout=redacted_stdout,
+            stderr=redacted_stderr,
             duration_ms=duration_ms,
             timed_out=timed_out,
             environment_hash=env_hash,
@@ -267,7 +271,7 @@ class LocalSandbox:
             logs_dir.mkdir(parents=True, exist_ok=True)
             log_path = logs_dir / f"{new_id('cmd')}.log"
             log_path.write_text(
-                f"$ {command}\n\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n",
+                f"$ {command}\n\nSTDOUT:\n{redacted_stdout}\n\nSTDERR:\n{redacted_stderr}\n",
                 encoding="utf-8",
             )
             result = result.model_copy(update={"log_path": str(log_path)})
@@ -292,6 +296,8 @@ class LocalSandbox:
 
         if not clean_patch:
             return CommandResult(
+                command="git apply",
+                cwd=str(workspace),
                 exit_code=1, stdout="", stderr="Patch is empty after extraction",
                 timed_out=False, log_path=None, duration_ms=0,
             )
@@ -303,10 +309,14 @@ class LocalSandbox:
             success, result_text = apply_str_replace_edits(clean_patch, workspace)
             if success:
                 return CommandResult(
+                    command="str_replace",
+                    cwd=str(workspace),
                     exit_code=0, stdout=result_text, stderr="",
                     timed_out=False, log_path=None, duration_ms=0,
                 )
             return CommandResult(
+                command="str_replace",
+                cwd=str(workspace),
                 exit_code=1, stdout="", stderr=f"str_replace failed: {result_text}",
                 timed_out=False, log_path=None, duration_ms=0,
             )
@@ -357,10 +367,14 @@ class LocalSandbox:
                     last_error = r.stderr
             if applied_any:
                 return CommandResult(
+                    command="git apply partial",
+                    cwd=str(workspace),
                     exit_code=0, stdout="Applied partial patch (some hunks)",
                     stderr="", timed_out=False, log_path=None, duration_ms=0,
                 )
             return CommandResult(
+                command="git apply partial",
+                cwd=str(workspace),
                 exit_code=1, stdout="", stderr=f"All file-level patches failed: {last_error[:500]}",
                 timed_out=False, log_path=None, duration_ms=0,
             )

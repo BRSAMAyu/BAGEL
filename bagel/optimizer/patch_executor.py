@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bagel.optimizer.improvement_planner import ImprovementPlan
+from bagel.optimizer.regression_guard import RegressionGuard
 from bagel.sandbox.command_runner import LocalSandbox
 from bagel.sandbox.patch_utils import extract_patch
 
@@ -19,6 +20,8 @@ class PatchExecutionResult:
     reason: str
     validation_commands: list[str] = field(default_factory=list)
     validation_outputs: list[dict[str, object]] = field(default_factory=list)
+    guard_checks: dict[str, bool] = field(default_factory=dict)
+    guard_regressions: list[str] = field(default_factory=list)
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -29,6 +32,8 @@ class PatchExecutionResult:
             "reason": self.reason,
             "validation_commands": self.validation_commands,
             "validation_outputs": self.validation_outputs,
+            "guard_checks": self.guard_checks,
+            "guard_regressions": self.guard_regressions,
         }
 
 
@@ -68,6 +73,7 @@ class PatchExecutor:
         results_path: Path | None = None,
         sandbox: LocalSandbox | None = None,
         timeout: int = 120,
+        guard_commands: list[str] | None = None,
     ) -> list[PatchExecutionResult]:
         """Safely apply automatic plans that contain machine-applicable patches."""
         workspace = workspace.resolve()
@@ -106,7 +112,7 @@ class PatchExecutor:
 
         results: list[PatchExecutionResult] = []
         for plan in plans:
-            result = self._execute_one(plan, workspace, logs_dir, sandbox, timeout)
+            result = self._execute_one(plan, workspace, logs_dir, sandbox, timeout, guard_commands)
             results.append(result)
         self._write_results(results, results_path)
         return results
@@ -118,6 +124,7 @@ class PatchExecutor:
         logs_dir: Path,
         sandbox: LocalSandbox,
         timeout: int,
+        guard_commands: list[str] | None,
     ) -> PatchExecutionResult:
         if not plan.allowed_automatic:
             return PatchExecutionResult(
@@ -178,6 +185,26 @@ class PatchExecutor:
                     validation_outputs=validation_outputs,
                 )
 
+        guard = RegressionGuard().run(
+            before=[],
+            after=[],
+            commands=guard_commands or commands,
+            cwd=workspace,
+        )
+        if not guard.accepted:
+            self._restore_diff(workspace, baseline_diff)
+            return PatchExecutionResult(
+                title=plan.title,
+                attempted=True,
+                applied=True,
+                accepted=False,
+                reason="regression guard failed",
+                validation_commands=commands,
+                validation_outputs=validation_outputs,
+                guard_checks=guard.checks,
+                guard_regressions=guard.regressions,
+            )
+
         return PatchExecutionResult(
             title=plan.title,
             attempted=True,
@@ -186,6 +213,8 @@ class PatchExecutor:
             reason="patch applied and validation passed",
             validation_commands=commands,
             validation_outputs=validation_outputs,
+            guard_checks=guard.checks,
+            guard_regressions=guard.regressions,
         )
 
     @staticmethod

@@ -68,6 +68,21 @@ class ExperimentRunner:
         self.config = config or BagelConfig()
         self.baselines = BaselineRunner(self.config)
 
+    def _clean_all_workspaces(self) -> None:
+        """Scan runs_dir and delete 'workspace' and 'shadow_worktrees' inside completed run dirs to prevent disk exhaustion."""
+        runs_dir = self.config.runtime.runs_dir
+        if not runs_dir.exists():
+            return
+        for run_dir in runs_dir.glob("run_*"):
+            if run_dir.is_dir():
+                for sub in ["workspace", "shadow_worktrees"]:
+                    d = run_dir / sub
+                    if d.exists():
+                        try:
+                            shutil.rmtree(d)
+                        except Exception:
+                            pass
+
     def run_suite(
         self,
         tasks: list[CodingTask],
@@ -77,6 +92,7 @@ class ExperimentRunner:
         budget_enforcer: SameBudgetEnforcer | None = None,
     ) -> ExperimentReport:
         """Run all task x agent combinations and produce a report."""
+        self._clean_all_workspaces()
         checkpoint_path = None
         completed_keys: set[tuple[str, str]] = set()
         results = []
@@ -89,7 +105,6 @@ class ExperimentRunner:
             checkpoint_path = output_path.parent / f"{output_path.stem}_checkpoint.json"
             if checkpoint_path.exists():
                 try:
-                    from bagel.schemas.task import TaskResult
                     from pydantic import TypeAdapter
                     checkpoint_data = json.loads(checkpoint_path.read_text(encoding="utf-8"))
                     serialized = checkpoint_data.get("results", [])
@@ -138,17 +153,7 @@ class ExperimentRunner:
                 print(f"[{run_idx}/{total}] {task.task_id} / {agent.kind}: success={res.success}")
 
                 # Clean up workspace to prevent disk exhaustion
-                run_id = res.run_id
-                if run_id and not run_id.startswith("timeout_") and not run_id.startswith("error_"):
-                    run_dir = self.config.runtime.runs_dir / run_id
-                    workspace_dir = run_dir / "workspace"
-                    shadow_dir = run_dir / "shadow_worktrees"
-                    for d in (workspace_dir, shadow_dir):
-                        if d.exists():
-                            try:
-                                shutil.rmtree(d)
-                            except Exception:
-                                pass
+                self._clean_all_workspaces()
 
                 # Save checkpoint atomically
                 if checkpoint_path:
@@ -275,6 +280,7 @@ class ExperimentRunner:
 
         Statistical analysis: bootstrap CI, McNemar test, paired win/loss/tie.
         """
+        self._clean_all_workspaces()
         results = []
         for run_idx in range(repeat_runs):
             for task in tasks:
@@ -285,6 +291,7 @@ class ExperimentRunner:
                         res.metrics = {}
                     res.metrics["run_idx"] = run_idx
                     results.append(res)
+                    self._clean_all_workspaces()
 
         metrics_table = summarize_results(results)
 
@@ -365,11 +372,13 @@ class ExperimentRunner:
         output_dir: Path,
     ) -> BridgeReport:
         """Bridge tasks: single run, detailed trace analysis."""
+        self._clean_all_workspaces()
         results = []
         for task in tasks:
             for agent in agents:
                 res = self.baselines.run(task, agent)
                 results.append(res)
+                self._clean_all_workspaces()
 
         metrics_table = summarize_results(results)
 

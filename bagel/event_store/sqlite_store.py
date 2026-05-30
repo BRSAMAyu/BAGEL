@@ -218,7 +218,15 @@ class SQLiteEventStore:
         return counts
 
     def vacuum(self) -> None:
-        """Run VACUUM to compact the database."""
+        """Run PRAGMA wal_checkpoint(TRUNCATE), PRAGMA optimize, and VACUUM to compact the database.
+
+        This is the recommended maintenance routine for WAL-mode SQLite databases.
+        WAL checkpoint first syncs WAL data to the main database file, then
+        optimize updates query planner statistics, and VACUUM rebuilds the DB
+        to reclaim unused pages.
+        """
+        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.conn.execute("PRAGMA optimize")
         self.conn.execute("VACUUM")
 
     def _safe_execute(self, sql: str, params: tuple = (), *, commit: bool = False) -> sqlite3.Cursor | None:

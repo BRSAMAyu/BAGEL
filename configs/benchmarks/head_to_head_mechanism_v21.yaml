@@ -1,0 +1,33 @@
+suite_id: head_to_head_mechanism_v21
+description: >
+  Mechanism-level head-to-head comparison. All in-process agents use the same
+  configured executor model. These are emulator baselines, not product claims
+  about Claude Code/opencode.
+
+sources:
+  - name: mechanism_dev_v2_smoke
+    format: bagel_json
+    path: ../../examples/mechanism_dev_v2_suite.json
+    limit: 6
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+  - name: react
+    kind: react
+    budget_iterations: 3
+  - name: reflexion
+    kind: reflexion
+    budget_iterations: 3
+  - name: claude_like_emulator
+    kind: claude_like
+    budget_iterations: 3
+  - name: openhands_like_emulator
+    kind: openhands_like
+    budget_iterations: 3
+
+output: runs/head_to_head_mechanism_v21_report.json

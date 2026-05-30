@@ -77,6 +77,7 @@ class PromptCompiler:
         feedback: str = "",
         tool_history: str = "",
         error_trace: str = "",
+        critical_facts: dict[str, str] | None = None,
     ) -> CompiledPrompt:
         """Compile all layers into a CompiledPrompt with budget enforcement."""
         stable_layers = self._build_stable_layers(
@@ -106,7 +107,7 @@ class PromptCompiler:
             stable_layers, semi_stable_layers,
         )
 
-        return CompiledPrompt(
+        compiled_prompt = CompiledPrompt(
             stable_layers=stable_layers,
             semi_stable_layers=semi_stable_layers,
             volatile_layers=volatile_layers,
@@ -116,6 +117,14 @@ class PromptCompiler:
             budget_remaining=budget_remaining,
             cache_breakpoints=cache_breakpoints,
         )
+
+        if critical_facts:
+            from bagel.aci.context_drift_detector import ContextDriftDetector
+            detector = ContextDriftDetector()
+            detector.check(compiled_prompt, critical_facts, auto_reinject=True)
+
+        return compiled_prompt
+
 
     # ------------------------------------------------------------------
     # Layer builders

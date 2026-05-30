@@ -56,7 +56,10 @@ class GraphScreen(Screen):
             for node in nodelist[:10]:  # Limit display
                 status = node.get("status", "?")
                 nid = node.get("id", "?")[:20]
-                widgets.append(Static(f"  [{color}]{nid}[/{color}] status={status}"))
+                if ntype == "belief":
+                    widgets.append(Button(f"{nid} status={status}", id=f"belief_{node.get('id', '?')}", variant="default"))
+                else:
+                    widgets.append(Static(f"  [{color}]{nid}[/{color}] status={status}"))
             if count > 10:
                 widgets.append(Static(f"  [dim]... and {count - 10} more[/dim]"))
 
@@ -65,3 +68,11 @@ class GraphScreen(Screen):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "close_btn":
             self.app.pop_screen()
+        elif event.button.id and event.button.id.startswith("belief_"):
+            self.open_evidence_for_belief(event.button.id.removeprefix("belief_"))
+
+    def open_evidence_for_belief(self, belief_id: str) -> None:
+        """Open the evidence screen focused on a belief selected in the graph."""
+        from bagel.cli.tui.screens.evidence_screen import EvidenceScreen
+
+        self.app.push_screen(EvidenceScreen({"focus_belief": belief_id, **self.fig_data}))

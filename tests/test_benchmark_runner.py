@@ -12,6 +12,7 @@ from bagel.benchmarks.diagnostic.generator import generate_diagnostic_suite
 from bagel.adapters.swebench_adapter import SWEBenchAdapter
 from bagel.adapters.terminal_bench_adapter import TerminalBenchAdapter
 from bagel.adapters.devbench_adapter import DevBenchAdapter
+from bagel.adapters.diagnostic_adapter import DiagnosticAdapter
 from bagel.adapters.realbench_adapter import RealBenchAdapter
 from bagel.adapters.webarena_adapter import WebArenaAdapter
 from bagel.schemas.task import AgentConfig, CodingTask, TaskResult
@@ -38,7 +39,7 @@ class TestAdapterMap:
         assert ADAPTER_MAP["webarena_json"] == WebArenaAdapter
 
     def test_diagnostic_mapped(self):
-        assert ADAPTER_MAP["diagnostic_jsonl"] == SWEBenchAdapter
+        assert ADAPTER_MAP["diagnostic_jsonl"] == DiagnosticAdapter
 
 
 # ---------------------------------------------------------------------------
@@ -118,6 +119,63 @@ class TestBenchmarkRunner:
 # ---------------------------------------------------------------------------
 # Suite Configurations
 # ---------------------------------------------------------------------------
+
+class TestNegativeControlHandling:
+    """Verify negative_control tasks get baseline_kind=negative_control and success inverted."""
+
+    def _make_negative_control_yaml(self, tmp_path: Path) -> Path:
+        suite = {
+            "suite_id": "test_neg_ctrl",
+            "description": "Test negative control suite",
+            "sources": [
+                {
+                    "name": "negative_control_100",
+                    "format": "diagnostic_jsonl",
+                    "path": "negative_control_100",
+                    "defaults": {"test_command": "python -m pytest", "repo_path": ".", "seed": 42},
+                    "limit": 5,
+                },
+            ],
+            "agents": [
+                {"name": "bagel_full", "kind": "bagel_full", "budget_iterations": 3},
+            ],
+            "output": "runs/test_neg_ctrl.json",
+        }
+        import yaml
+        suite_path = tmp_path / "test_neg_ctrl.yaml"
+        suite_path.write_text(yaml.dump(suite), encoding="utf-8")
+        return suite_path
+
+    def test_negative_control_tasks_get_negative_control_kind(self, tmp_path):
+        suite_path = self._make_negative_control_yaml(tmp_path)
+        runner = BenchmarkRunner(output_dir=tmp_path / "runs")
+        result = runner.run_suite(suite_path)
+        for r in result["results"]:
+            assert r["metrics"].get("baseline_kind") == "negative_control", (
+                f"Expected baseline_kind=negative_control, got {r['metrics'].get('baseline_kind')}"
+            )
+
+    def test_negative_control_success_is_inverted(self, tmp_path):
+        """For negative control tasks: should_fail=True means success=not actual_success."""
+        suite_path = self._make_negative_control_yaml(tmp_path)
+        runner = BenchmarkRunner(output_dir=tmp_path / "runs")
+        result = runner.run_suite(suite_path)
+        for r in result["results"]:
+            assert r["metrics"].get("should_fail") is True
+            # In dry-run mode, task reports resolved=False -> success should be True after inversion
+            assert r["success"] is True, (
+                "Negative control task should be marked success=True after inversion "
+                "(should_fail inverts the result)"
+            )
+
+    def test_negative_control_tasks_are_generated(self, tmp_path):
+        """Ensure negative_control_100 tasks are being loaded from the suite."""
+        from bagel.benchmarks.diagnostic.generator import generate_diagnostic_suite
+        tasks = generate_diagnostic_suite(suite_names=["negative_control_100"])
+        assert len(tasks) == 100
+        assert all(t.metadata.get("should_fail") is True for t in tasks)
+        assert all("negative_" in t.task_id for t in tasks)
+
 
 class TestSuiteConfigs:
     def test_swebench_lite_yaml_valid(self):

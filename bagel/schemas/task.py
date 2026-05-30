@@ -57,6 +57,10 @@ class AgentConfig(StrictBaseModel):
         "bagel_linear_evidence",
         "bagel_no_counterfactual_priming",
         "bagel_full",
+        "direct_local_retry",
+        "codex_like",
+        "claude_like",
+        "openhands_like",
     ]
     budget_iterations: int = 3
     n: int = 1

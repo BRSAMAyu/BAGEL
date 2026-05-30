@@ -75,3 +75,18 @@ def test_cli_bench_missing_manifest_fails():
     result = runner.invoke(app, ["bench", "--config", "/tmp/does-not-exist-bagel-suite.yaml"])
     assert result.exit_code != 0
     assert "benchmark config not found" in result.output
+
+
+def test_cli_db_vacuum(tmp_path):
+    import sqlite3
+    db_file = tmp_path / "events.sqlite"
+    conn = sqlite3.connect(db_file)
+    conn.execute("CREATE TABLE test (id INTEGER PRIMARY KEY);")
+    conn.execute("INSERT INTO test VALUES (1);")
+    conn.commit()
+    conn.close()
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["db", "vacuum", str(db_file)])
+    assert result.exit_code == 0
+    assert "Vacuumed database" in result.stdout

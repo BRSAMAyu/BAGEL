@@ -1,0 +1,62 @@
+runtime:
+  max_iterations: 20
+  max_tokens: 200000
+  max_wall_time_minutes: 60
+  snapshot_isolation: true
+  runs_dir: runs
+  meta_budget_fraction: 0.10
+
+arbiter:
+  theta_low: 0.5
+  theta_high: 1.0
+  entropy_threshold: 1.0
+  temperature: 1.0
+  alpha_survival: 0.1
+  tau_conflict: 1.5
+
+probe:
+  max_probes_per_failure: 3
+  timeout_seconds: 60
+  require_sanity_check: true
+  preflight_type_profiling: true
+  volatility_reexecutions: 3
+  max_tiebreaker_probes: 2
+
+revision:
+  max_topological_impact: 8
+  cascade_risk_threshold: 0.6
+  lazy_stale_marking: true
+  use_shadow_worktree: true
+
+static_analysis:
+  identity_fallback: lexical_structural_hybrid
+  extract_necessity_max_distance: 2
+  extract_necessity_max_new_beliefs: 5
+
+models:
+  executor:
+    provider: openai
+    model: deepseek-v4-pro
+    enabled: true
+    api_key_env: DEEPSEEK_API_KEY
+    base_url: https://api.deepseek.com/v1
+    temperature: 1.0
+    top_p: 0.95
+    max_completion_tokens: 2048
+    timeout_seconds: 120
+    max_retries: 2
+    allow_deterministic_fallback: true
+    reasoning_split: false
+  primary_auditor:
+    provider: openai
+    model: deepseek-v4-pro
+    enabled: false
+    api_key_env: DEEPSEEK_API_KEY
+    base_url: https://api.deepseek.com/v1
+    temperature: 1.0
+    top_p: 0.95
+    max_completion_tokens: 2048
+    timeout_seconds: 120
+    max_retries: 2
+    allow_deterministic_fallback: true
+    reasoning_split: false

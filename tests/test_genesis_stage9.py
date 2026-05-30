@@ -197,6 +197,28 @@ class TestAntiDrift:
         trend = protocol.drift_trend()
         assert len(trend) == 2
 
+    def test_enforce_halts_and_alerts_on_drift(self):
+        protocol = AntiDriftProtocol()
+        report = DriftReport(
+            signals=[
+                DriftSignal(
+                    category="scope",
+                    severity="critical",
+                    description="modified excluded file",
+                    evidence="x",
+                    correction="rollback",
+                )
+            ],
+            overall_score=0.8,
+        )
+        alerts = []
+
+        result = protocol.enforce(report, on_alert=lambda alert, _report: alerts.append(alert))
+
+        assert result.halted is True
+        assert result.rolled_back is False
+        assert alerts and "drift score" in alerts[0]
+
     def test_critical_signals(self):
         protocol = AntiDriftProtocol(
             constitution={"forbidden_directions": ["bad direction"]},

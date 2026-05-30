@@ -107,12 +107,40 @@ class TestIntegrity:
         store.close()
 
     def test_vacuum(self, tmp_path):
+        """vacuum() runs WAL checkpoint + optimize + VACUUM and preserves data."""
         store = _store(tmp_path)
         store.append(_event())
+        store.append(_event(run_id="run_2"))
+        stats_before = store.stats()
         store.vacuum()
-        stats = store.stats()
-        assert stats["events"] == 1
+        stats_after = store.stats()
+        assert stats_after["events"] == stats_before["events"]
         store.close()
+
+    def test_vacuum_reclaims_space_after_deletes(self, tmp_path):
+        """vacuum() reduces file size after deleting bulk data."""
+        db_path = tmp_path / "test.sqlite"
+        store = SQLiteEventStore(db_path)
+        # Append many events to inflate the DB
+        for i in range(500):
+            store.append_event(f"run_{i % 5}", f"task_{i}", i, "TaskStarted", {"n": i})
+        store.close()
+
+        import os
+        size_before = os.path.getsize(db_path)
+        assert size_before > 0
+
+        store = SQLiteEventStore(db_path)
+        # Delete most events via truncate-style delete
+        store._safe_execute("DELETE FROM events", commit=True)
+        store.close()
+
+        store = SQLiteEventStore(db_path)
+        store.vacuum()
+        store.close()
+
+        size_after = os.path.getsize(db_path)
+        assert size_after < size_before, f"Expected {size_after} < {size_before}"
 
     def test_detects_dangling_edge(self, tmp_path):
         store = _store(tmp_path)

@@ -20,6 +20,7 @@ from bagel.cli.tui.screens.diff_screen import DiffScreen
 from bagel.cli.tui.screens.evidence_screen import EvidenceScreen
 from bagel.cli.tui.screens.graph_screen import GraphScreen
 from bagel.cli.tui.screens.plan_screen import PlanScreen
+from bagel.cli.tui.screens.replay_screen import ReplayScreen
 from bagel.cli.tui.screens.review_screen import ReviewScreen
 from bagel.cli.tui.screens.test_results import ResultsScreen
 
@@ -73,6 +74,7 @@ class BagelTUIApp(App):
         ("f7", "show_diff", "Diff"),
         ("ctrl+p", "show_palette", "Palette"),
         ("ctrl+a", "show_approval", "Approval"),
+        ("ctrl+r", "show_replay", "Replay"),
         ("ctrl+q", "quit", "Quit"),
     ]
 
@@ -86,6 +88,7 @@ class BagelTUIApp(App):
         "diff": DiffScreen,
         "palette": CommandPaletteScreen,
         "approval": ApprovalScreen,
+        "replay": ReplayScreen,
         "help": HelpScreen,
     }
 
@@ -161,3 +164,6 @@ class BagelTUIApp(App):
 
     def action_show_approval(self) -> None:
         self.push_screen("approval")
+
+    def action_show_replay(self) -> None:
+        self.push_screen("replay")

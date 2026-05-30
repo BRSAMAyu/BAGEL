@@ -38,7 +38,7 @@ models:
     provider: minimax
     model: MiniMax-M2.7
     enabled: true
-    api_key_env: OPENAI_API_KEY
+    api_key_env: MINIMAX_API_KEY
     base_url: https://api.minimaxi.com/v1
     temperature: 1.0
     top_p: 0.95
@@ -50,7 +50,7 @@ models:
     provider: minimax
     model: MiniMax-M2.7
     enabled: false
-    api_key_env: OPENAI_API_KEY
+    api_key_env: MINIMAX_API_KEY
     base_url: https://api.minimaxi.com/v1
     temperature: 1.0
     top_p: 0.95

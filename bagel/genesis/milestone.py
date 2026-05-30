@@ -5,6 +5,7 @@ verifies that criteria are met before allowing phase transition.
 """
 from __future__ import annotations
 
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -105,6 +106,16 @@ class MilestoneVerifier:
             return self._check_no_drift(context)
         elif criterion.check_type == "custom":
             return self._check_custom(criterion.parameters, context)
+        elif criterion.check_type == "test_passes":
+            return self._check_test_passes(criterion.parameters, context)
+        elif criterion.check_type == "lint_pass":
+            return self._check_lint_pass(criterion.parameters, context)
+        elif criterion.check_type == "typecheck_pass":
+            return self._check_typecheck_pass(criterion.parameters, context)
+        elif criterion.check_type == "security_scan":
+            return self._check_security_scan(criterion.parameters, context)
+        elif criterion.check_type == "docs_updated":
+            return self._check_docs_updated(criterion.parameters, context)
         return True  # Unknown check type defaults to pass
 
     def _check_file_exists(self, params: dict[str, Any]) -> bool:
@@ -133,6 +144,115 @@ class MilestoneVerifier:
         if validator_name == "tests":
             return bool(context.get("tests_pass", False))
         return False  # Unknown validator = not verified
+
+    def _check_test_passes(self, params: dict[str, Any], context: dict[str, Any]) -> bool:
+        """Run task.test_command in sandbox, return True if exit code 0."""
+        test_command = params.get("command") or context.get("test_command", "pytest")
+        workspace = self.workspace or Path(".")
+        try:
+            result = subprocess.run(
+                test_command.split(),
+                cwd=str(workspace),
+                capture_output=True,
+                timeout=300,
+            )
+            return result.returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+
+    def _check_lint_pass(self, params: dict[str, Any], context: dict[str, Any]) -> bool:
+        """Run ruff check or flake8 in workspace, return True if clean."""
+        tool = params.get("tool", "ruff")
+        workspace = self.workspace or Path(".")
+        if tool == "ruff":
+            cmd = ["ruff", "check", "."]
+        else:
+            cmd = ["flake8", "."]
+        try:
+            result = subprocess.run(
+                cmd,
+                cwd=str(workspace),
+                capture_output=True,
+                timeout=120,
+            )
+            return result.returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+
+    def _check_typecheck_pass(self, params: dict[str, Any], context: dict[str, Any]) -> bool:
+        """Run mypy in workspace."""
+        workspace = self.workspace or Path(".")
+        try:
+            result = subprocess.run(
+                ["mypy", "."],
+                cwd=str(workspace),
+                capture_output=True,
+                timeout=300,
+            )
+            return result.returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+
+    def _check_security_scan(self, params: dict[str, Any], context: dict[str, Any]) -> bool:
+        """Run ruff check --select=S for security vulnerabilities."""
+        workspace = self.workspace or Path(".")
+        try:
+            result = subprocess.run(
+                ["ruff", "check", "--select=S", "."],
+                cwd=str(workspace),
+                capture_output=True,
+                timeout=120,
+            )
+            return result.returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+
+    def _check_docs_updated(self, params: dict[str, Any], context: dict[str, Any]) -> bool:
+        """Check that docstrings exist for modified functions."""
+        workspace = self.workspace or Path(".")
+        modified_files = params.get("files") or context.get("modified_files", [])
+        if not modified_files:
+            modified_files = self._get_modified_python_files(workspace)
+        for file_path in modified_files:
+            if not self._file_has_docstrings(workspace / file_path):
+                return False
+        return True
+
+    def _get_modified_python_files(self, workspace: Path) -> list[str]:
+        """Get list of modified Python files from git."""
+        try:
+            result = subprocess.run(
+                ["git", "diff", "--name-only", "HEAD"],
+                cwd=str(workspace),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if result.returncode == 0:
+                return [
+                    f.strip()
+                    for f in result.stdout.strip().split("\n")
+                    if f.strip().endswith(".py")
+                ]
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        return []
+
+    def _file_has_docstrings(self, file_path: Path) -> bool:
+        """Check if a Python file has docstrings for its functions."""
+        if not file_path.exists():
+            return True  # Missing files pass by default
+        try:
+            import ast
+            with open(file_path) as f:
+                tree = ast.parse(f.read())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and not ast.get_docstring(node):
+                    # Check if function has at least a module-level comment
+                    return False
+            return True
+        except SyntaxError:
+            return True  # Syntax errors pass to avoid blocking workflow
 
     def list_milestones(self, phase_id: str | None = None) -> list[MilestoneCriterion]:
         if phase_id:

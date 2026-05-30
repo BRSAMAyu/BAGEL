@@ -81,9 +81,18 @@ def compute_single_run_metrics(run_dir: Path) -> dict[str, Any]:
         "graph_query_latency": stored.get("graph_query_latency", 0.0),
         "condensed_nodes": stored.get("condensed_nodes", 0),
         "model_capability_suspected": stored.get("model_capability_suspected", False),
+        "exit_reason": stored.get("exit_reason"),
         "patch_applies_cleanly": stored.get("patch_applies_cleanly", False),
         "patch_target_tests_pass": stored.get("patch_target_tests_pass", False),
         "patch_no_forbidden_files": stored.get("patch_no_forbidden_files", True),
+        "patch_syntax_only": stored.get("patch_syntax_only", False),
+        "patch_import_only": stored.get("patch_import_only", False),
+        "patch_doc_or_comment_only": stored.get("patch_doc_or_comment_only", False),
+        "patch_minimality_score": stored.get("patch_minimality_score", 1.0),
+        "patch_semantic_guard_pass": stored.get("patch_semantic_guard_pass", True),
+        "attribution_success": stored.get("attribution_top1_hit"),
+        "revision_success": stored.get("valid_revision_rate", 0.0),
+        "repair_success": 1.0 if stored.get("patch_correctness", False) else 0.0,
     }
 
     # Derive patch complexity from diff hunks.
@@ -246,6 +255,13 @@ def compute_metrics(results: list[TaskResult]) -> dict[str, float]:
     # Patch correctness
     patch_correct = sum(1 for r in results if r.metrics.get("patch_correctness", r.success))
     patch_correctness_rate = patch_correct / total
+    attribution_success_vals = [
+        r.metrics.get("attribution_top1_hit")
+        for r in results
+        if r.metrics.get("attribution_top1_hit") is not None
+    ]
+    revision_success_vals = [r.metrics.get("valid_revision_rate", 0.0) for r in results]
+    repair_success_vals = [1.0 if r.metrics.get("patch_correctness", r.success) else 0.0 for r in results]
 
     return {
         "final_success_rate": successes / total,
@@ -282,6 +298,14 @@ def compute_metrics(results: list[TaskResult]) -> dict[str, float]:
         "cascade_failure_rate_mean": mean_cascade,
         "regression_breakage_rate_mean": mean_regression,
         "patch_correctness": patch_correctness_rate,
+        "attribution_success_rate": sum(attribution_success_vals) / len(attribution_success_vals) if attribution_success_vals else None,
+        "revision_success_rate": sum(revision_success_vals) / total,
+        "repair_success_rate": sum(repair_success_vals) / total,
+        "layered_success": {
+            "attribution": sum(attribution_success_vals) / len(attribution_success_vals) if attribution_success_vals else None,
+            "revision": sum(revision_success_vals) / total,
+            "repair": sum(repair_success_vals) / total,
+        },
         "total_runs": total,
         "total_successes": successes,
         "total_first_pass": first_pass,
@@ -328,6 +352,9 @@ def summarize_results(results: list[TaskResult]) -> list[dict]:
                 "cascade_failure_rate": result.metrics.get("cascade_failure_rate", 0.0),
                 "regression_breakage_rate": result.metrics.get("regression_breakage_rate", 0.0),
                 "patch_correctness": result.metrics.get("patch_correctness", result.success),
+                "attribution_success": result.metrics.get("attribution_top1_hit"),
+                "revision_success": result.metrics.get("valid_revision_rate", 0.0),
+                "repair_success": 1.0 if result.metrics.get("patch_correctness", result.success) else 0.0,
                 # Supplementary
                 "model_cost_usd": result.metrics.get("model_cost_usd", 0.0),
                 "iterations": result.metrics.get("iterations", 0),
@@ -533,6 +560,10 @@ def _empty_aggregate_metrics() -> dict[str, float]:
         "cascade_failure_rate_mean": 0.0,
         "regression_breakage_rate_mean": 0.0,
         "patch_correctness": 0.0,
+        "attribution_success_rate": None,
+        "revision_success_rate": 0.0,
+        "repair_success_rate": 0.0,
+        "layered_success": {"attribution": None, "revision": 0.0, "repair": 0.0},
         "total_runs": 0,
         "total_successes": 0,
         "total_first_pass": 0,

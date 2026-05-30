@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from bagel.adapters.base_adapter import BaseAdapter
+from bagel.adapters.diagnostic_adapter import DiagnosticAdapter
 from bagel.adapters.devbench_adapter import DevBenchAdapter
 from bagel.adapters.realbench_adapter import RealBenchAdapter
 from bagel.adapters.swebench_adapter import SWEBenchAdapter
@@ -39,7 +40,7 @@ ADAPTER_MAP: dict[str, type[BaseAdapter]] = {
     "devbench_json": DevBenchAdapter,
     "terminal_bench": TerminalBenchAdapter,
     "webarena_json": WebArenaAdapter,
-    "diagnostic_jsonl": SWEBenchAdapter,
+    "diagnostic_jsonl": DiagnosticAdapter,
 }
 
 TASK_SOURCE_ADAPTER_MAP: dict[str, type[BaseAdapter]] = {
@@ -50,7 +51,14 @@ TASK_SOURCE_ADAPTER_MAP: dict[str, type[BaseAdapter]] = {
     "webarena": WebArenaAdapter,
     "terminal_bench": TerminalBenchAdapter,
     "swebench_lite_jsonl": SWEBenchAdapter,
-    "diagnostic_jsonl": SWEBenchAdapter,
+    "diagnostic_jsonl": DiagnosticAdapter,
+    "diagnostic_synthetic": DiagnosticAdapter,
+    "diagnostic_negative_control": DiagnosticAdapter,
+    "diagnostic_replay": DiagnosticAdapter,
+    "diagnostic_injection": DiagnosticAdapter,
+    "diagnostic_delayed_feedback": DiagnosticAdapter,
+    "diagnostic_non_decidable": DiagnosticAdapter,
+    "diagnostic_hidden_test": DiagnosticAdapter,
 }
 
 
@@ -194,6 +202,14 @@ class BenchmarkRunner:
 
                 metrics["wall_clock_time"] = time.time() - started
                 metrics["baseline_kind"] = agent_config.kind
+
+                # Invert success for negative control tasks so that correctly-failing
+                # (i.e. reporting failure when the task is impossible) counts as success.
+                metadata = task.metadata if isinstance(task.metadata, dict) else {}
+                if metadata.get("should_fail") is True:
+                    success = not success
+                    metrics["baseline_kind"] = "negative_control"
+                    metrics["should_fail"] = True
             except Exception as exc:
                 success = False
                 patch = ""

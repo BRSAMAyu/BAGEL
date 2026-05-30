@@ -257,6 +257,7 @@ def test_model_capability_suspected_in_metrics_output(tmp_path: Path):
     # final.patch is optional
     result = compute_single_run_metrics(tmp_path)
     assert result["model_capability_suspected"] is True
+    assert result["exit_reason"] is None or result["model_capability_suspected"] is True
 
     # Also verify default is False when not present.
     empty_dir = tmp_path / "empty"

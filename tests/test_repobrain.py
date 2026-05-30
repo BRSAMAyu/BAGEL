@@ -253,3 +253,42 @@ class TestRepoBrainAudit:
         assert "by_severity" in result
         assert "issues" in result
         assert result["total_issues"] == len(result["issues"])
+
+    def test_hybrid_search(self, sample_project):
+        brain = RepoBrain(sample_project)
+        brain.build_full_index()
+
+        # Test exact symbol match
+        results = brain.hybrid_search("multiply")
+        assert len(results) > 0
+        assert results[0]["file"] == "src/utils.py"
+
+        # Test partial lexical search
+        results_lex = brain.hybrid_search("greet")
+        assert len(results_lex) > 0
+        assert any(r["file"] == "src/models.py" for r in results_lex)
+
+    def test_risk_map_building_and_serialization(self, sample_project, tmp_path):
+        brain = RepoBrain(sample_project)
+        brain.build_full_index()
+
+        # Incremental updates to increase churn
+        (sample_project / "src" / "utils.py").write_text("def add(a, b):\n    return a + b + 2\n")
+        brain.incremental_update(changed_files=["src/utils.py"])
+
+        assert len(brain.risk_map) > 0
+        utils_risk = brain.risk_map["src/utils.py"]
+        assert utils_risk["churn"] > 1
+        assert "criticality" in utils_risk
+        assert "blast_radius" in utils_risk
+        assert "overall_risk" in utils_risk
+
+        # Test persistence
+        index_path = tmp_path / "repobrain_risk_map_index.json"
+        brain.save_index(index_path)
+
+        brain2 = RepoBrain(sample_project)
+        loaded = brain2.load_index(index_path)
+        assert loaded is True
+        assert "src/utils.py" in brain2.risk_map
+        assert brain2.risk_map["src/utils.py"]["churn"] > 1

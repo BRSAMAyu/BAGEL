@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from bagel.arbiter.arbiter import Arbiter
+from bagel.arbiter.bnf import check_bnf_compliance
 from bagel.arbiter.feedback_shift import estimate_improve, weighted_jaccard_shift
 from bagel.arbiter.safe_revision import SafeRevisionChecker
 from bagel.cli.runtime_factory import build_cli_runtime
@@ -125,6 +126,30 @@ def test_hard_claim_falsification_crosses_threshold_gate():
     decision = Arbiter(ArbiterConfig(threshold_gate_high=0.8)).decide(matrix, FIGStore())
     assert decision.decision == "revise_belief"
     assert decision.scores["b1"] == 1.0
+
+
+def test_bnf_hard_gate_blocks_multi_failure_belief():
+    belief = _belief()
+    belief = belief.model_copy(update={
+        "claim": "shape and dtype and api contract fail together",
+        "falsification_condition": "passes",
+    })
+
+    result = check_bnf_compliance(belief)
+
+    assert result.compliant is False
+    assert "multiple_failure_modes" in result.violations
+
+
+def test_bnf_composite_exception_is_bounded():
+    belief = _belief()
+    belief = belief.model_copy(update={
+        "claim": "composite shape and dtype and api contract interaction",
+        "valid_while_structured": [{"composite_belief": True}],
+        "falsification_condition": "joint shape dtype interaction probe distinguishes the mechanism",
+    })
+
+    assert check_bnf_compliance(belief).compliant is True
 
 
 def test_residual_cascade_risk_drops_with_verification_coverage():

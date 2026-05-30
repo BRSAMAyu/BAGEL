@@ -14,6 +14,7 @@ from bagel.cli.tui.screens.command_palette import CommandPaletteScreen
 from bagel.cli.tui.screens.cost_screen import CostScreen
 from bagel.cli.tui.screens.diff_screen import DiffScreen
 from bagel.cli.tui.screens.review_screen import ReviewScreen
+from bagel.cli.tui.screens.replay_screen import ReplayScreen
 from bagel.cli.tui.app import BagelTUIApp
 
 
@@ -245,6 +246,7 @@ class TestTUIScreenRegistration:
             "diff": DiffScreen,
             "palette": CommandPaletteScreen,
             "approval": ApprovalScreen,
+            "replay": ReplayScreen,
         }
         for name, cls in expected.items():
             assert BagelTUIApp.SCREENS[name] is cls
@@ -256,3 +258,20 @@ class TestTUIScreenRegistration:
     def test_palette_and_approval_instantiation(self):
         assert CommandPaletteScreen() is not None
         assert ApprovalScreen() is not None
+        assert ReplayScreen() is not None
+
+    def test_graph_belief_widgets_are_clickable_chain_start(self):
+        data = {"nodes": [{"id": "b1", "node_type": "belief", "status": "nominal"}]}
+        widgets = GraphScreen(data)._node_widgets()
+        assert any(getattr(widget, "id", "") == "belief_b1" for widget in widgets)
+
+    def test_evidence_screen_focus_filters_rows(self):
+        data = {
+            "focus_belief": "b1",
+            "matrix": [
+                {"belief_id": "b1", "action_id": "a1", "feedback_result": "failed", "weight": 0.9},
+                {"belief_id": "b2", "action_id": "a2", "feedback_result": "failed", "weight": 0.1},
+            ],
+        }
+        rows = EvidenceScreen(data).filtered_rows()
+        assert [row["belief_id"] for row in rows] == ["b1"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from bagel.arbiter.bnf import check_bnf_compliance
 from bagel.graph.shadow_projector import ShadowFingerprintGraph
 from bagel.schemas.evidence import EvidenceCell, EvidenceMatrix
 from bagel.schemas.feedback import FeedbackNode
@@ -84,6 +85,7 @@ class EvidenceMatrixBuilder:
         candidate_ids = [
             belief.belief_id for belief in shadow.beliefs
             if belief.lifecycle_state not in {"retired", "stale"}
+            and check_bnf_compliance(belief).compliant
         ]
         weight = signal_weight(feedback)
         ignored = [feedback.feedback_id] if weight == 0.0 else []

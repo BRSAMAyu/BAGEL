@@ -119,7 +119,13 @@ class GenesisRuntime:
             self._mpd_update_phase(ctx, phase)
             self._mpd_save(ctx)
 
+            phase_checkpoint = self._current_git_head(workspace)
             result = self._execute_phase(phase, ctx)
+            drift_result = self._enforce_phase_drift(ctx, phase, result, phase_checkpoint)
+            if drift_result is not None and drift_result.halted:
+                result.success = False
+                result.error_message = (result.error_message + " " if result.error_message else "") + drift_result.alert
+                result.blocking_issues.append(drift_result.alert)
 
             phase.completed_at = time.time()
             phase.status = PhaseStatus.COMPLETED if result.success else PhaseStatus.FAILED
@@ -176,6 +182,8 @@ class GenesisRuntime:
                     self._mpd_save(ctx)
 
             # Check stopping triggers
+            if not result.success:
+                break
             if ctx.horizon and ctx.horizon.should_stop_early([result.error_message]):
                 break
 
@@ -888,6 +896,62 @@ class GenesisRuntime:
         if (workspace / "Cargo.toml").exists():
             return "library"
         return "web_app"  # default assumption
+
+    def _current_git_head(self, workspace: Path) -> str | None:
+        import subprocess
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=workspace,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            return result.stdout.strip() if result.returncode == 0 else None
+        except Exception:
+            return None
+
+    def _changed_files(self, workspace: Path) -> list[str]:
+        import subprocess
+        try:
+            result = subprocess.run(
+                ["git", "diff", "--name-only", "HEAD"],
+                cwd=workspace,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if result.returncode == 0:
+                return [line for line in result.stdout.splitlines() if line.strip()]
+        except Exception:
+            pass
+        return []
+
+    def _enforce_phase_drift(self, ctx: GenesisContext, phase: Phase, result: PhaseResult, checkpoint: str | None):
+        if not ctx.constitution and not ctx.horizon:
+            return None
+        from bagel.genesis.anti_drift import AntiDriftProtocol
+
+        constitution = ctx.constitution.model_dump(mode="json") if hasattr(ctx.constitution, "model_dump") else {}
+        horizon = ctx.horizon.model_dump(mode="json") if hasattr(ctx.horizon, "model_dump") else {}
+        protocol = AntiDriftProtocol(constitution=constitution, completion_horizon=horizon)
+        report = protocol.check_drift(
+            {
+                "files_modified": self._changed_files(ctx.workspace),
+                "decisions_made": result.completed_items + result.failed_items,
+                "budget_used": ctx.cost_ledger.total_cost,
+                "budget_total": getattr(self.config.runtime, "max_tokens", 1),
+                "phase": phase.id,
+                "elapsed_hours": (time.time() - ctx.start_time) / 3600.0,
+            },
+            phase_results=[{"completed_items": result.completed_items}],
+        )
+        return protocol.enforce(
+            report,
+            workspace=ctx.workspace,
+            checkpoint=checkpoint,
+            on_alert=lambda alert, _report: ctx.mpd.add_blocking_issue(alert) if ctx.mpd else None,
+        )
 
     def _phase_to_snapshot(self, phase: Phase) -> PhaseSnapshot:
         return PhaseSnapshot(

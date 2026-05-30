@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from bagel.arbiter.fidelity import compute_fidelity, extract_changed_files_from_patch
+from bagel.evaluation.patch_quality import analyze_patch_quality
 from bagel.schemas.action import ActionProposal
 from bagel.schemas.belief import BeliefCommit, BeliefIdentity
 from bagel.schemas.feedback import FeedbackNode
@@ -246,3 +247,26 @@ class TestPatchExtraction:
     def test_empty_patch(self):
         files = extract_changed_files_from_patch("")
         assert files == []
+
+
+class TestPatchQuality:
+    def test_import_only_patch_is_syntax_only(self):
+        patch = """diff --git a/my_module.py b/my_module.py
+--- a/my_module.py
++++ b/my_module.py
+@@ -1 +1,2 @@
++import os
+ VALUE = 1
+"""
+        quality = analyze_patch_quality(patch, allowed_files=["my_module.py"])
+        assert quality.import_only is True
+        assert quality.syntax_only is True
+
+    def test_minimality_and_forbidden_files_are_reported(self):
+        quality = analyze_patch_quality(
+            _SCOPE_VIOLATION_PATCH,
+            allowed_files=["my_module.py"],
+            max_lines_changed=1,
+        )
+        assert quality.minimality_score < 1.0
+        assert quality.forbidden_files == ["other_module.py"]

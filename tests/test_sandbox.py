@@ -296,3 +296,13 @@ class TestIsolatedEnv:
         env = sandbox.isolated_env(tmp_path)
         assert "PYTHONPYCACHEPREFIX" in env
         assert env["http_proxy"] == "127.0.0.1:1"
+
+
+class TestApplyPatchEdgeCases:
+    def test_empty_patch_result_has_required_command_fields(self, tmp_path: Path):
+        sandbox = LocalSandbox()
+        result = sandbox.apply_patch("", tmp_path)
+
+        assert result.exit_code == 1
+        assert result.command == "git apply"
+        assert result.cwd == str(tmp_path)

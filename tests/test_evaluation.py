@@ -74,6 +74,10 @@ class TestComputeMetrics:
             "cascade_failure_rate_mean",
             "regression_breakage_rate_mean",
             "patch_correctness",
+            "attribution_success_rate",
+            "revision_success_rate",
+            "repair_success_rate",
+            "layered_success",
             "total_runs",
             "total_successes",
         ]
@@ -145,6 +149,17 @@ class TestComputeMetrics:
         ]
         metrics = compute_metrics(results)
         assert metrics["wall_clock_time_mean"] == 15.0
+
+    def test_layered_success_metrics_are_separate(self):
+        results = [
+            _make_result(run_id="r1", success=True, attribution_top1_hit=1.0, valid_revision_rate=1.0, patch_correctness=True),
+            _make_result(run_id="r2", success=False, attribution_top1_hit=0.0, valid_revision_rate=1.0, patch_correctness=False),
+        ]
+        metrics = compute_metrics(results)
+        assert metrics["attribution_success_rate"] == 0.5
+        assert metrics["revision_success_rate"] == 1.0
+        assert metrics["repair_success_rate"] == 0.5
+        assert metrics["layered_success"]["repair"] == 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +250,7 @@ class TestSummarizeResults:
             "valid_probe_rate", "noisy_probe_rate",
             "entropy_reduction", "patch_correctness",
             "baseline_kind",
+            "attribution_success", "revision_success", "repair_success",
         ]
         for field in required_fields:
             assert field in row, f"Missing field: {field}"
@@ -250,3 +266,29 @@ class TestSummarizeResults:
         report = ExperimentReport(results=results, metrics_table=rows)
         assert report.suite_id.startswith("suite_")
         assert len(report.results) == 1
+
+
+class TestExperimentRunnerErrorHandling:
+    def test_error_result_creation_not_shadowed_by_checkpoint_import(self, tmp_path):
+        from bagel.config.loader import BagelConfig
+        from bagel.evaluation.runner import ExperimentRunner
+        from bagel.schemas.task import AgentConfig, CodingTask
+
+        task = CodingTask(
+            task_id="bad_agent",
+            name="bad",
+            repo_path=tmp_path / "missing_repo",
+            test_command="python -m pytest -q",
+            description="bad",
+            target_files=[],
+        )
+
+        report = ExperimentRunner(BagelConfig()).run_suite(
+            [task],
+            [AgentConfig(name="single", kind="single_pass")],
+            tmp_path / "report.json",
+        )
+
+        assert report.results[0].success is False
+        assert report.results[0].metrics["baseline_kind"] == "single_pass"
+        assert "error" in report.results[0].metrics

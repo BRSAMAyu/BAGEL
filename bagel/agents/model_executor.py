@@ -200,6 +200,7 @@ class ModelBackedExecutor:
         # Include the ProxyInterventionContract as structured constraint context
         # when provided by the runtime. This constrains the LLM to only change
         # files/lines within the allowed scope and preserves frozen context.
+        system_content = EXECUTOR_SYSTEM
         if intervention_contract is not None:
             volatile_prompt["intervention_contract"] = intervention_contract.model_dump(mode="json")
             volatile_prompt["scope_constraint"] = {
@@ -213,6 +214,23 @@ class ModelBackedExecutor:
                     "Keep all changes within the allowed scope."
                 ),
             }
+            # Retrieve the original belief claim from FIG snapshot if possible
+            old_claim = "Initial assumed correct behavior"
+            if fig is not None and belief.belief_id in fig.graph:
+                node_data = fig.graph.nodes[belief.belief_id]
+                payload = node_data.get("payload", {})
+                old_claim = payload.get("claim", belief.claim)
+
+            new_claim = intervention_contract.mutated_belief or belief.claim
+            reason = f"Perform counterfactual intervention ({intervention_contract.mutation_operator}) based on feedback: {feedback.observed_summary or 'tests failed'}"
+
+            priming_prompt = self.gateway.format_counterfactual_prompt(
+                belief_id=belief.belief_id,
+                old_claim=old_claim,
+                new_claim=new_claim,
+                reason=reason,
+            )
+            system_content = f"{EXECUTOR_SYSTEM}\n\n=== COUNTERFACTUAL INTERVENTION CONTRACT ===\n{priming_prompt}"
 
         if fig_context:
             volatile_prompt["fig_context"] = fig_context
@@ -222,7 +240,7 @@ class ModelBackedExecutor:
                 "executor",
                 self.role_config,
                 [
-                    ChatMessage(role="system", content=EXECUTOR_SYSTEM),
+                    ChatMessage(role="system", content=system_content),
                     ChatMessage(role="user", content=json.dumps(stable_prompt, ensure_ascii=False)),
                     ChatMessage(role="user", content=json.dumps(volatile_prompt, ensure_ascii=False)),
                 ],
@@ -258,7 +276,13 @@ Rules for the patch field:
 - If the change is complex, break it into multiple diff hunks
 
 Do NOT put prose explanations in the patch field. The patch field must be
-machine-applicable as-is via "git apply". Preserve unrelated code."""
+machine-applicable as-is via "git apply". Preserve unrelated code.
+
+COUNTERFACTUAL INTERVENTION ENFORCEMENT:
+If a counterfactual intervention contract is active in the system prompt:
+1. You MUST strictly adhere to the revised belief claim and ONLY make changes to support that revision.
+2. You MUST keep all unrelated files, symbols, and upstream beliefs completely frozen and unchanged.
+3. You MUST limit your changes exclusively to the files allowed under allowed_change_scope."""
 
 
 def _read_target_files(workspace: Path, target_files: list[str], max_chars: int = 20000) -> dict[str, Any]:

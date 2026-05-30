@@ -21,7 +21,9 @@ from bagel.schemas.task import AgentConfig, CodingTask
 
 app = typer.Typer(help="BAGEL-Coder runtime", invoke_without_command=True)
 config_app = typer.Typer(help="Manage BAGEL configurations")
+db_app = typer.Typer(help="Manage BAGEL databases")
 app.add_typer(config_app, name="config")
+app.add_typer(db_app, name="db")
 
 
 @app.callback()
@@ -140,6 +142,19 @@ def check_model(config: Path = Path("configs/minimax_executor.yaml"), role: str 
             indent=2,
         )
     )
+
+
+@app.command("experiment-readiness")
+def experiment_readiness(
+    root: Path = Path("."),
+    require_live_llm: bool = typer.Option(False, "--require-live-llm", help="Fail readiness when MiniMax API key is missing."),
+) -> None:
+    from bagel.evaluation.readiness import check_experiment_readiness
+
+    report = check_experiment_readiness(root, require_live_llm=require_live_llm)
+    typer.echo(json.dumps(report.to_dict(), indent=2))
+    if not report.passed:
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -459,6 +474,42 @@ def config_path(scope: str = "global") -> None:
     from bagel.cli.config.settings import ConfigSubsystem
     sub = ConfigSubsystem()
     typer.echo(str(sub.get_config_path(scope)))
+
+
+# ------------------------------------------------------------------
+# DB App Commands Group
+# ------------------------------------------------------------------
+
+@db_app.command("vacuum")
+def db_vacuum(
+    path: Path = typer.Argument(Path("runs"), help="Path to events sqlite database file or a directory containing sqlite databases")
+) -> None:
+    """Vacuum SQLite event databases to reclaim unused disk space.
+
+    Runs PRAGMA wal_checkpoint(TRUNCATE), PRAGMA optimize, and VACUUM for full
+    WAL-mode maintenance: sync WAL to main file, update statistics, compact DB.
+    """
+    files = []
+    if path.is_file():
+        files.append(path)
+    elif path.is_dir():
+        files.extend(path.glob("**/*.sqlite"))
+    else:
+        typer.echo(f"Error: Path {path} does not exist.")
+        raise typer.Exit(1)
+
+    if not files:
+        typer.echo("No SQLite database files found.")
+        return
+
+    for db_file in files:
+        try:
+            store = SQLiteEventStore(db_file)
+            store.vacuum()
+            store.close()
+            typer.echo(f"✓ Vacuumed database: {db_file}")
+        except Exception as e:
+            typer.echo(f"✗ Failed to vacuum {db_file}: {e}")
 
 
 if __name__ == "__main__":

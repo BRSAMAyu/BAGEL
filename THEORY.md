@@ -1,6 +1,6 @@
 # Theory
 
-The local theory source is `bagel_理论定稿_v_1 (1).md`.
+The local theory source is `bagel_理论定稿_v_2.1.md`.
 
 BAGEL frames long-horizon agent recovery as evidence-mediated credit assignment
 over falsifiable, intervenable belief units. The implementation treats beliefs

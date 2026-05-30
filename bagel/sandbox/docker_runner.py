@@ -207,13 +207,17 @@ class DockerSandbox(LocalSandbox):
         stdout_str = stdout_str[:self.max_output_bytes]
         stderr_str = stderr_str[:self.max_output_bytes]
 
-        self._write_log(log_path, stdout_str, stderr_str)
+        from bagel.security.secret_redaction import redact_secrets
+        redacted_stdout = redact_secrets(stdout_str)
+        redacted_stderr = redact_secrets(stderr_str)
+
+        self._write_log(log_path, redacted_stdout, redacted_stderr)
         return CommandResult(
             command=command_str,
             cwd=str(cwd),
             exit_code=proc.returncode or 0,
-            stdout=stdout_str,
-            stderr=stderr_str,
+            stdout=redacted_stdout,
+            stderr=redacted_stderr,
             duration_ms=int((_time.monotonic() - started) * 1000),
             log_path=log_path,
         )

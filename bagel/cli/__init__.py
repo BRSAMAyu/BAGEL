@@ -1,3 +1,14 @@
 from __future__ import annotations
 
-from bagel.cli.main import app
+from typing import Any
+
+
+def __getattr__(name: str) -> Any:
+    if name == "app":
+        from bagel.cli.main import app
+
+        return app
+    raise AttributeError(name)
+
+
+__all__ = ["app"]

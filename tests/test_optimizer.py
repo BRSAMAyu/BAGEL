@@ -180,6 +180,36 @@ def test_patch_executor_rolls_back_failed_validation(tmp_path: Path) -> None:
     assert (repo / "module.py").read_text(encoding="utf-8") == "VALUE = 1\n"
 
 
+def test_patch_executor_rolls_back_failed_regression_guard(tmp_path: Path) -> None:
+    repo = _clean_git_repo(tmp_path)
+    patch = """diff --git a/module.py b/module.py
+--- a/module.py
++++ b/module.py
+@@ -1 +1 @@
+-VALUE = 1
++VALUE = 4
+"""
+    plan = ImprovementPlan(
+        title="guarded patch",
+        suspected_module="ProbeEngine",
+        allowed_automatic=True,
+        proposed_changes=[patch],
+        validation_commands=["git diff --check"],
+        rationale="test",
+    )
+
+    results = PatchExecutor().execute(
+        [plan],
+        repo,
+        logs_dir=tmp_path / "logs",
+        guard_commands=["python -c 'import sys; sys.exit(1)'"],
+    )
+
+    assert results[0].accepted is False
+    assert "regression guard" in results[0].reason
+    assert (repo / "module.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
 def test_patch_executor_records_non_machine_plan_without_applying(tmp_path: Path) -> None:
     repo = _clean_git_repo(tmp_path)
     plan = ImprovementPlan(

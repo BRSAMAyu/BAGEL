@@ -33,12 +33,17 @@ class EvidenceScreen(Screen):
         )
 
     def _evidence_widgets(self) -> list[Static]:
-        matrix = self.evidence_data.get("matrix", [])
+        matrix = self.filtered_rows()
+        focus = self.evidence_data.get("focus_belief")
         if not matrix:
-            return [Static("[dim]No evidence data available[/dim]")]
+            suffix = f" for {focus}" if focus else ""
+            return [Static(f"[dim]No evidence data available{suffix}[/dim]")]
 
         widgets: list[Static] = []
-        widgets.append(Static("\n[bold]Belief  |  Action  |  Feedback  |  Weight[/bold]"))
+        title = f"\n[bold]Belief  |  Action  |  Feedback  |  Weight[/bold]"
+        if focus:
+            title = f"\n[bold]Focused Evidence: {focus}[/bold]\n[bold]Belief  |  Action  |  Feedback  |  Weight[/bold]"
+        widgets.append(Static(title))
         widgets.append(Static("[dim]--------+---------+-----------+--------[/dim]"))
 
         for row in matrix:
@@ -50,6 +55,13 @@ class EvidenceScreen(Screen):
             widgets.append(Static(f"{belief}  | {action} | {feedback:>10} | [{color}]{weight:.2f}[/{color}]"))
 
         return widgets
+
+    def filtered_rows(self) -> list[dict[str, Any]]:
+        matrix = self.evidence_data.get("matrix", [])
+        focus = self.evidence_data.get("focus_belief")
+        if focus:
+            return [row for row in matrix if row.get("belief_id") == focus]
+        return list(matrix)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "close_btn":

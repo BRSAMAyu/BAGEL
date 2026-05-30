@@ -204,6 +204,18 @@ class BaselineRunner:
         if agent.kind == "fixed_multi_agent":
             return self._run_fixed_multi_agent(task, agent)
 
+        if agent.kind == "direct_local_retry":
+            return self._run_direct_local_retry(task, agent)
+
+        if agent.kind == "codex_like":
+            return self._run_codex_like(task, agent)
+
+        if agent.kind == "claude_like":
+            return self._run_claude_like(task, agent)
+
+        if agent.kind == "openhands_like":
+            return self._run_openhands_like(task, agent)
+
         # Ablation variants: run BAGEL with flags disabled
         if agent.kind in {
             "bagel_no_fig",
@@ -937,18 +949,24 @@ class BaselineRunner:
         kind = agent.kind
         if kind == "bagel_no_fig":
             config.probe.max_probes_per_failure = 0
-        elif kind in {"bagel_no_probe", "bagel_random_probe"}:
+        elif kind == "bagel_no_probe":
             config.probe.max_probes_per_failure = 0
+        elif kind == "bagel_random_probe":
+            config.probe.probe_mode = "random"
         elif kind == "bagel_no_safe_revision":
             config.revision.cascade_risk_threshold = 999.0
             config.revision.lazy_stale_marking = False
         elif kind == "bagel_no_precommit":
             config.runtime.max_iterations = min(config.runtime.max_iterations, 1)
-        elif kind in {"bagel_no_omitted_audit", "bagel_no_omitted_belief"}:
+        elif kind == "bagel_no_omitted_audit":
+            config.static_analysis.omitted_audit_enabled = False
+        elif kind == "bagel_no_omitted_belief":
             config.static_analysis.extract_necessity_max_new_beliefs = 0
+        elif kind == "bagel_no_shadow_audit":
+            config.static_analysis.shadow_graph_projection = False
         elif kind == "bagel_no_adversarial_probes":
             config.arbiter.entropy_threshold = 999.0
-        elif kind in {"bagel_no_heterogeneous_audit", "bagel_no_shadow_audit"}:
+        elif kind == "bagel_no_heterogeneous_audit":
             config.arbiter.entropy_threshold = 999.0
             config.arbiter.tau_conflict = 999.0
         elif kind == "bagel_linear_evidence":
@@ -963,12 +981,12 @@ class BaselineRunner:
         notes = {
             "bagel_no_fig": "Ablates probe-driven FIG recovery pressure.",
             "bagel_no_probe": "Disables falsification probe execution.",
-            "bagel_random_probe": "Uses the no-probe control until random probe routing is available.",
+            "bagel_random_probe": "Bypasses adversarial probe heuristics by running in random order.",
             "bagel_no_safe_revision": "Disables conservative safe-revision stale marking.",
             "bagel_no_precommit": "Constrains recovery to one post-feedback repair attempt.",
-            "bagel_no_shadow_audit": "Suppresses shadow/heterogeneous audit trigger pressure.",
-            "bagel_no_omitted_audit": "Disables ExtractNecessity omitted belief admission.",
-            "bagel_no_omitted_belief": "Disables ExtractNecessity omitted belief admission.",
+            "bagel_no_shadow_audit": "Suppresses shadow graph projection and keeps audit strictly local.",
+            "bagel_no_omitted_audit": "Disables ExtractNecessity omitted belief candidate admission in auditor.",
+            "bagel_no_omitted_belief": "Disables ExtractNecessity omitted belief extraction completely.",
             "bagel_no_adversarial_probes": "Suppresses entropy-triggered adversarial probe path.",
             "bagel_no_heterogeneous_audit": "Suppresses heterogeneous auditor triggers.",
             "bagel_linear_evidence": "Approximates a linear-evidence control by neutralizing asymmetric high-threshold activation.",
@@ -1087,3 +1105,250 @@ class BaselineRunner:
             report_path=str(workspace.run_dir / "metrics.json"),
             events_path=None,
         )
+
+    def _run_direct_local_retry(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
+        """Direct retry loop: apply patch, test, retry on top of current workspace with errors."""
+        self._reset_token_counters()
+        started = time.time()
+        sandbox = LocalSandbox()
+        wm = WorkspaceManager(self.config.runtime.runs_dir)
+        from bagel.schemas.base import new_id
+        run_id = new_id("run")
+        workspace = wm.prepare(task.repo_path, run_id)
+        gateway = ModelGateway()
+        executor_config = self.config.models.get("executor")
+
+        metrics: dict[str, Any] = self._empty_metrics()
+        metrics["baseline_kind"] = "direct_local_retry"
+
+        max_iterations = min(
+            agent.options.get("max_iterations", self.config.runtime.max_iterations),
+            self.config.runtime.max_iterations,
+        )
+        success = False
+        final_patch = ""
+        last_error = ""
+
+        try:
+            for iteration in range(max_iterations):
+                metrics["iterations"] = iteration + 1
+                file_contents = self._read_target_files(workspace.root, task.target_files)
+
+                # Prompt the model to update the current code given the previous error
+                messages = [
+                    ChatMessage(role="system", content=(
+                        "You are a coding agent performing direct local retries. "
+                        "Produce a unified diff patch to modify the current files to fix the issue. "
+                        "Output ONLY the raw unified diff, starting with 'diff --git'. Do NOT explain."
+                    )),
+                    ChatMessage(
+                        role="user",
+                        content=f"Task: {task.description}\nTarget files: {task.target_files}\nTest: {task.test_command}\n\nFiles Content:\n{json.dumps(file_contents)}\n\nPrevious Error:\n{last_error or 'None'}"
+                    ),
+                ]
+                _, response = self._call_model(gateway, executor_config, messages, str)
+                metrics["tool_call_count"] += 1
+                if not response:
+                    continue
+
+                from bagel.sandbox.patch_utils import extract_patch
+                patch = extract_patch(response.raw_text).patch or response.raw_text
+                if not patch:
+                    continue
+
+                patch_result = sandbox.apply_patch(patch, workspace.root, workspace.sandbox_logs_dir)
+                metrics["tool_call_count"] += 1
+                if patch_result.exit_code != 0:
+                    last_error = f"Patch failed to apply: {patch_result.stderr}"
+                    continue
+
+                final_patch = patch
+                feedback = sandbox.run_tests(
+                    task.test_command, workspace.root, workspace.sandbox_logs_dir, timeout=self.config.probe.timeout_seconds
+                )
+                metrics["tool_call_count"] += 1
+
+                if feedback.result == "passed":
+                    success = True
+                    break
+                else:
+                    last_error = feedback.observed_summary or "Tests failed."
+
+            self._flush_token_metrics(metrics)
+            return self._finalize_result(
+                success, run_id, task, workspace, wm, sandbox, metrics, started, final_patch
+            )
+        finally:
+            pass
+
+    def _run_codex_like(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
+        """Codex-like: sandbox-and-retry. Rolls back the workspace between every failing retry."""
+        self._reset_token_counters()
+        started = time.time()
+        sandbox = LocalSandbox()
+        wm = WorkspaceManager(self.config.runtime.runs_dir)
+        from bagel.schemas.base import new_id
+        run_id = new_id("run")
+        workspace = wm.prepare(task.repo_path, run_id)
+        gateway = ModelGateway()
+        executor_config = self.config.models.get("executor")
+
+        metrics: dict[str, Any] = self._empty_metrics()
+        metrics["baseline_kind"] = "codex_like"
+
+        max_iterations = min(
+            agent.options.get("max_iterations", self.config.runtime.max_iterations),
+            self.config.runtime.max_iterations,
+        )
+        success = False
+        final_patch = ""
+        last_error = ""
+
+        try:
+            for iteration in range(max_iterations):
+                metrics["iterations"] = iteration + 1
+
+                # Rollback sandbox workspace to the original initial state
+                if iteration > 0:
+                    _restore_run_workspace(sandbox, workspace.root)
+
+                file_contents = self._read_target_files(workspace.root, task.target_files)
+
+                # Propose a fresh fix from scratch with error feedback
+                messages = [
+                    ChatMessage(role="system", content=(
+                        "You are a Codex-like agent. Propose a clean fix from the initial clean state. "
+                        "Output ONLY raw unified diff, starting with 'diff --git'. Do NOT explain."
+                    )),
+                    ChatMessage(
+                        role="user",
+                        content=f"Task: {task.description}\nTarget files: {task.target_files}\nTest: {task.test_command}\n\nFiles Content:\n{json.dumps(file_contents)}\n\nPrevious Failed Attempt Feedback:\n{last_error or 'None'}"
+                    ),
+                ]
+                _, response = self._call_model(gateway, executor_config, messages, str)
+                metrics["tool_call_count"] += 1
+                if not response:
+                    continue
+
+                from bagel.sandbox.patch_utils import extract_patch
+                patch = extract_patch(response.raw_text).patch or response.raw_text
+                if not patch:
+                    continue
+
+                patch_result = sandbox.apply_patch(patch, workspace.root, workspace.sandbox_logs_dir)
+                metrics["tool_call_count"] += 1
+                if patch_result.exit_code != 0:
+                    last_error = f"Patch failed to apply: {patch_result.stderr}"
+                    continue
+
+                final_patch = patch
+                feedback = sandbox.run_tests(
+                    task.test_command, workspace.root, workspace.sandbox_logs_dir, timeout=self.config.probe.timeout_seconds
+                )
+                metrics["tool_call_count"] += 1
+
+                if feedback.result == "passed":
+                    success = True
+                    break
+                else:
+                    last_error = feedback.observed_summary or "Tests failed."
+
+            self._flush_token_metrics(metrics)
+            return self._finalize_result(
+                success, run_id, task, workspace, wm, sandbox, metrics, started, final_patch
+            )
+        finally:
+            pass
+
+    def _run_claude_like(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
+        """Claude-like: plan-act-test structured cycle."""
+        self._reset_token_counters()
+        started = time.time()
+        sandbox = LocalSandbox()
+        wm = WorkspaceManager(self.config.runtime.runs_dir)
+        from bagel.schemas.base import new_id
+        run_id = new_id("run")
+        workspace = wm.prepare(task.repo_path, run_id)
+        gateway = ModelGateway()
+        executor_config = self.config.models.get("executor")
+
+        metrics: dict[str, Any] = self._empty_metrics()
+        metrics["baseline_kind"] = "claude_like"
+
+        max_iterations = min(
+            agent.options.get("max_iterations", self.config.runtime.max_iterations),
+            self.config.runtime.max_iterations,
+        )
+        success = False
+        final_patch = ""
+        current_plan = "No plan created yet."
+        last_error = ""
+
+        try:
+            for iteration in range(max_iterations):
+                metrics["iterations"] = iteration + 1
+                file_contents = self._read_target_files(workspace.root, task.target_files)
+
+                # Step 1: Revise/generate Plan
+                plan_messages = [
+                    ChatMessage(role="system", content="You are a senior system architect. Devise/update a brief technical plan (natural language steps) to solve this coding task."),
+                    ChatMessage(role="user", content=f"Task: {task.description}\nTarget files: {task.target_files}\nTest: {task.test_command}\n\nFiles Content:\n{json.dumps(file_contents)}\n\nCurrent Plan:\n{current_plan}\n\nFeedback:\n{last_error or 'None'}")
+                ]
+                _, plan_resp = self._call_model(gateway, executor_config, plan_messages, str)
+                metrics["tool_call_count"] += 1
+                if plan_resp:
+                    current_plan = plan_resp.raw_text
+
+                # Step 2: Generate Patch based on Plan
+                messages = [
+                    ChatMessage(role="system", content=(
+                        "You are a coding assistant. Propose a unified diff patch strictly adhering to the technical plan. "
+                        "Output ONLY raw unified diff, starting with 'diff --git'. Do NOT explain."
+                    )),
+                    ChatMessage(
+                        role="user",
+                        content=f"Task: {task.description}\nTarget files: {task.target_files}\nTest: {task.test_command}\n\nFiles Content:\n{json.dumps(file_contents)}\n\nTechnical Plan to follow:\n{current_plan}"
+                    ),
+                ]
+                _, response = self._call_model(gateway, executor_config, messages, str)
+                metrics["tool_call_count"] += 1
+                if not response:
+                    continue
+
+                from bagel.sandbox.patch_utils import extract_patch
+                patch = extract_patch(response.raw_text).patch or response.raw_text
+                if not patch:
+                    continue
+
+                patch_result = sandbox.apply_patch(patch, workspace.root, workspace.sandbox_logs_dir)
+                metrics["tool_call_count"] += 1
+                if patch_result.exit_code != 0:
+                    last_error = f"Patch failed to apply: {patch_result.stderr}"
+                    continue
+
+                final_patch = patch
+                feedback = sandbox.run_tests(
+                    task.test_command, workspace.root, workspace.sandbox_logs_dir, timeout=self.config.probe.timeout_seconds
+                )
+                metrics["tool_call_count"] += 1
+
+                if feedback.result == "passed":
+                    success = True
+                    break
+                else:
+                    last_error = feedback.observed_summary or "Tests failed."
+
+            self._flush_token_metrics(metrics)
+            return self._finalize_result(
+                success, run_id, task, workspace, wm, sandbox, metrics, started, final_patch
+            )
+        finally:
+            pass
+
+    def _run_openhands_like(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
+        """OpenHands-like: natural language thoughts + tool-actions loop without high-level FIG/belief/probe constraints."""
+        metrics = self._empty_metrics()
+        metrics["baseline_kind"] = "openhands_like"
+        res = self._run_react(task, agent)
+        res.metrics["baseline_kind"] = "openhands_like"
+        return res

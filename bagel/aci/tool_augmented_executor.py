@@ -197,7 +197,44 @@ class ToolAugmentedExecutor:
             perm_decision = self.execution_context.check_permission(decision.tool, decision.args)
             if perm_decision != "allow":
                 return ToolResult(False, "", error=f"Permission denied: tool '{decision.tool}' blocked by policy (decision: {perm_decision}).")
-        return target_tool.run(workspace, decision.args)
+        res = target_tool.run(workspace, decision.args)
+        if res.success and decision.tool in {"str_replace", "insert", "run_command"}:
+            from bagel.security.postcondition import check_postcondition
+            # Capture current git diff
+            captured_diff = ""
+            for command in (["git", "diff", "HEAD"], ["git", "diff"]):
+                try:
+                    result = subprocess.run(command, cwd=workspace, capture_output=True, text=True, timeout=5)
+                    captured_diff = result.stdout.strip()
+                except Exception:
+                    pass
+                if captured_diff:
+                    break
+
+            if captured_diff:
+                target_files = []
+                if self.execution_context is not None and hasattr(self.execution_context, "target_files"):
+                    target_files = self.execution_context.target_files or []
+                if not target_files:
+                    p = decision.args.get("path") or decision.args.get("file")
+                    if p:
+                        target_files = [p]
+
+                post_res = check_postcondition(workspace, target_files, captured_diff)
+                if post_res.suspicious:
+                    try:
+                        subprocess.run(["git", "reset", "--hard", "HEAD"], cwd=workspace, capture_output=True, timeout=5)
+                    except Exception:
+                        pass
+                    return ToolResult(
+                        success=False,
+                        output="",
+                        error=(
+                            f"Postcondition security violation: {'; '.join(post_res.violations)}. "
+                            f"Recommendation: {post_res.recommendation}. Changes reverted."
+                        )
+                    )
+        return res
 
     @staticmethod
     def _cache_viewed_file(context_manager: ContextManager, workspace: Path, args: dict[str, Any]) -> None:

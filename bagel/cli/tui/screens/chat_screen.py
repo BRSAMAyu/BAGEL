@@ -55,6 +55,7 @@ class ChatScreen(Screen):
 
     def on_mount(self) -> None:
         self.reload_session()
+        self.set_interval(1.0, self.update_widgets)
         try:
             self.update_widgets()
         except Exception:

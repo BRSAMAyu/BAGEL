@@ -249,6 +249,7 @@ def export_paper_artifacts(
     results: list[dict[str, Any]],
     output_dir: Path,
     experiment_name: str = "bagel_convergence",
+    statistical_report_path: Path | None = None,
 ) -> dict[str, Path]:
     """Export all paper artifacts to the output directory.
 
@@ -280,6 +281,18 @@ def export_paper_artifacts(
     path.write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
     artifacts["results"] = path
 
+    # Ablation table with Holm-Bonferroni adjusted p-values when available.
+    by_agent: dict[str, list[dict[str, Any]]] = {}
+    for result in results:
+        by_agent.setdefault(_agent_kind(result), []).append(result)
+    if len(by_agent) > 1 and "bagel_full" in by_agent:
+        comparisons = _load_pairwise_comparisons(statistical_report_path or output_dir / "statistical_report.json")
+        ablations = {agent: rows for agent, rows in by_agent.items() if agent != "bagel_full"}
+        ablation = generate_ablation_table(by_agent["bagel_full"], ablations, comparisons)
+        path = output_dir / f"{experiment_name}_ablation.md"
+        path.write_text(ablation, encoding="utf-8")
+        artifacts["ablation_table"] = path
+
     # Metadata
     metadata = {
         "experiment_name": experiment_name,
@@ -292,3 +305,14 @@ def export_paper_artifacts(
     artifacts["metadata"] = path
 
     return artifacts
+
+
+def _load_pairwise_comparisons(path: Path) -> dict[str, dict[str, Any]] | None:
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    comparisons = data.get("pairwise_comparisons")
+    return comparisons if isinstance(comparisons, dict) else None

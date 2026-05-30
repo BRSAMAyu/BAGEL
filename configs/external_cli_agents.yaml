@@ -1,0 +1,25 @@
+agents:
+  - name: claude_code_blackbox
+    command:
+      - claude
+      - --print
+      - --output-format
+      - json
+      - --permission-mode
+      - bypassPermissions
+      - --max-budget-usd
+      - "2.00"
+      - "{prompt}"
+    timeout_seconds: 900
+    max_budget_usd: 2.0
+    env_allowlist:
+      - ANTHROPIC_API_KEY
+
+  # opencode is intentionally documented but disabled unless installed and
+  # configured by the experiment operator. Keep it out of default runs to avoid
+  # falsely reporting a product comparison when the CLI is unavailable.
+  # - name: opencode_blackbox
+  #   command: ["opencode", "run", "--model", "minimax/MiniMax-M2.7", "{prompt}"]
+  #   timeout_seconds: 900
+  #   max_budget_usd: 2.0
+  #   env_allowlist: ["MINIMAX_API_KEY", "GLM_API_KEY", "DEEPSEEK_API_KEY"]

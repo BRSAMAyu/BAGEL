@@ -105,6 +105,16 @@ class TestAblationTable:
         table = generate_ablation_table(baseline, ablation)
         assert "-40.0%" in table
 
+    def test_uses_holm_adjusted_p_values(self):
+        baseline = _make_results(10, "bagel_full", 0.8)
+        ablation = {"worse": _make_results(10, "worse", 0.4)}
+        table = generate_ablation_table(
+            baseline,
+            ablation,
+            {"worse": {"holm_bonferroni_adjusted": 0.012}},
+        )
+        assert "0.012*" in table
+
 
 class TestCaseStudy:
     def test_generates_case_study(self):
@@ -182,3 +192,13 @@ class TestExportArtifacts:
         out = tmp_path / "nested" / "dir"
         artifacts = export_paper_artifacts(results, out)
         assert out.exists()
+
+    def test_export_adds_ablation_table_when_multiple_agents_and_stat_report(self, tmp_path):
+        results = _make_results(10, "bagel_full", 0.8) + _make_results(10, "react", 0.5)
+        (tmp_path / "statistical_report.json").write_text(
+            json.dumps({"pairwise_comparisons": {"react": {"holm_bonferroni_adjusted": 0.03}}}),
+            encoding="utf-8",
+        )
+        artifacts = export_paper_artifacts(results, tmp_path)
+        assert "ablation_table" in artifacts
+        assert "0.030*" in artifacts["ablation_table"].read_text(encoding="utf-8")

@@ -19,6 +19,7 @@ from bagel.arbiter.feedback_shift import estimate_discrete_tvd, estimate_improve
 from bagel.arbiter.safe_revision import SafeRevisionChecker
 from bagel.audit.committee import AuditCommittee
 from bagel.config.loader import BagelConfig
+from bagel.evaluation.patch_quality import analyze_patch_quality
 from bagel.event_store.sqlite_store import SQLiteEventStore
 from bagel.graph.fig_store import FIGStore
 from bagel.graph.shadow_projector import ShadowGraphProjector
@@ -1241,29 +1242,38 @@ class BagelRuntime:
         except Exception:
             pass
 
-        # Helper to check if patch is syntax-only (comments, docstrings, formatting only)
-        def is_syntax_only_patch(diff_text: str) -> bool:
-            if not diff_text or not diff_text.strip():
-                return True
-            has_functional_change = False
-            for line in diff_text.splitlines():
-                if (line.startswith("+") and not line.startswith("+++")) or (line.startswith("-") and not line.startswith("---")):
-                    content = line[1:].strip()
-                    if not content:
-                        continue
-                    if content.startswith("#"):
-                        continue
-                    if content.startswith('"""') or content.startswith("'''") or content.endswith('"""') or content.endswith("'''"):
-                        continue
-                    has_functional_change = True
-                    break
-            return not has_functional_change
-
         # 3. Rigorous multi-level patch correctness validation
         patch_applies = metrics.get("patch_applies_cleanly", False)
         target_tests_pass = metrics.get("patch_target_tests_pass", False)
         no_forbidden = metrics.get("patch_no_forbidden_files", True)
         regression_breakage = metrics.get("regression_breakage_rate", 0.0) > 0.0
+        quality = analyze_patch_quality(
+            final_patch,
+            allowed_files=list(task.target_files or []),
+            max_lines_changed=int((task.evaluation_spec or {}).get("max_lines_changed", 40)),
+        )
+        metrics["patch_changed_files"] = quality.changed_files
+        metrics["patch_changed_lines"] = quality.changed_lines
+        metrics["patch_syntax_only"] = quality.syntax_only
+        metrics["patch_import_only"] = quality.import_only
+        metrics["patch_doc_or_comment_only"] = quality.doc_or_comment_only
+        metrics["patch_minimality_score"] = quality.minimality_score
+        metrics["patch_forbidden_files"] = quality.forbidden_files
+        if quality.forbidden_files:
+            no_forbidden = False
+            metrics["patch_no_forbidden_files"] = False
+
+        semantic_guard_pass = True
+        semantic_command = (task.evaluation_spec or {}).get("semantic_validation_command")
+        if semantic_command and final_patch.strip():
+            semantic_feedback = self.sandbox.run_tests(
+                str(semantic_command),
+                workspace.root,
+                workspace.sandbox_logs_dir,
+                timeout=self.config.probe.timeout_seconds,
+            )
+            semantic_guard_pass = semantic_feedback.result == "passed"
+        metrics["patch_semantic_guard_pass"] = semantic_guard_pass
 
         if not final_patch or not final_patch.strip():
             # empty patch is false
@@ -1271,16 +1281,19 @@ class BagelRuntime:
         elif regression_breakage:
             # hidden regression is false
             metrics["patch_correctness"] = False
-        elif is_syntax_only_patch(final_patch) and (not success or not target_tests_pass):
+        elif quality.syntax_only and (not success or not target_tests_pass):
             # syntax-only false if tests fail
             metrics["patch_correctness"] = False
+        elif not semantic_guard_pass:
+            metrics["patch_correctness"] = False
+        elif quality.minimality_score < 0.2:
+            metrics["patch_correctness"] = False
         else:
-            # passing patch true / multi-level check on other cases
-            if success:
+            # passing patch is correct only when the guard chain remains clean.
+            if success and no_forbidden:
                 metrics["patch_correctness"] = True
                 metrics["patch_applies_cleanly"] = True
                 metrics["patch_target_tests_pass"] = True
-                metrics["patch_no_forbidden_files"] = True
             elif patch_applies and target_tests_pass and no_forbidden:
                 metrics["patch_correctness"] = True
             else:
@@ -1298,8 +1311,10 @@ class BagelRuntime:
             and valid_probe_rate > 0.5
         ):
             metrics["model_capability_suspected"] = True
+            metrics["exit_reason"] = "model_capability_insufficient_final"
         else:
             metrics["model_capability_suspected"] = False
+            metrics.setdefault("exit_reason", "success" if success else "failure")
 
         # Compute omitted belief precision/recall
         ob_metrics = self._compute_omitted_belief_metrics(fig, success)
@@ -1327,12 +1342,13 @@ class BagelRuntime:
 
         try:
             self._event(store, run_id, task.task_id, fig, EventType.TaskSucceeded if success else EventType.TaskFailed, {"success": success, "metrics": metrics}, actor="runtime")
-            self._event(store, run_id, task.task_id, fig, EventType.FinalReportGenerated, {"path": str(report_path)}, actor="runtime")
         except Exception:
             pass
 
+        report_path = workspace.run_dir / "report.md"
         try:
             report_path = self._write_report(success, task, run_id, workspace, store, fig, metrics, final_patch)
+            self._event(store, run_id, task.task_id, fig, EventType.FinalReportGenerated, {"path": str(report_path)}, actor="runtime")
         except Exception:
             pass
 

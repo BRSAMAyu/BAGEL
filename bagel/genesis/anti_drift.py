@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 
@@ -35,6 +37,15 @@ class DriftReport:
     @property
     def critical_signals(self) -> list[DriftSignal]:
         return [s for s in self.signals if s.severity in ("high", "critical")]
+
+
+@dataclass(frozen=True)
+class DriftEnforcementResult:
+    halted: bool
+    rolled_back: bool
+    checkpoint: str | None
+    alert: str
+    report: DriftReport
 
 
 class AntiDriftProtocol:
@@ -206,3 +217,56 @@ class AntiDriftProtocol:
     def drift_trend(self) -> list[float]:
         """Return drift score history for trend analysis."""
         return [r.overall_score for r in self._history]
+
+    def enforce(
+        self,
+        report: DriftReport,
+        *,
+        workspace: Path | None = None,
+        checkpoint: str | None = None,
+        on_alert: Any | None = None,
+    ) -> DriftEnforcementResult:
+        """Halt on drift and optionally roll back to a known checkpoint."""
+        if not report.has_drift:
+            return DriftEnforcementResult(False, False, checkpoint, "", report)
+
+        alert = self._format_alert(report)
+        if on_alert is not None:
+            on_alert(alert, report)
+
+        rolled_back = False
+        if workspace is not None and checkpoint:
+            rolled_back = self._rollback(workspace, checkpoint)
+
+        return DriftEnforcementResult(
+            halted=True,
+            rolled_back=rolled_back,
+            checkpoint=checkpoint,
+            alert=alert,
+            report=report,
+        )
+
+    def _format_alert(self, report: DriftReport) -> str:
+        top = report.critical_signals or report.signals[:1]
+        details = "; ".join(f"{s.category}:{s.severity}:{s.description}" for s in top)
+        return f"Genesis drift score {report.overall_score:.2f} exceeded {self.DRIFT_THRESHOLD:.2f}: {details}"
+
+    def _rollback(self, workspace: Path, checkpoint: str) -> bool:
+        try:
+            reset = subprocess.run(
+                ["git", "reset", "--hard", checkpoint],
+                cwd=workspace,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            clean = subprocess.run(
+                ["git", "clean", "-fd"],
+                cwd=workspace,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            return reset.returncode == 0 and clean.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False

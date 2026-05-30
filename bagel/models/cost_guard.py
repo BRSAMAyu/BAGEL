@@ -45,12 +45,14 @@ class CostGuard:
         per_run_max_usd: float = 200.0,
         spike_ratio: float = 3.0,
         spike_window: int = 10,
+        min_spike_warn_usd: float = 0.01,
     ) -> None:
         self.per_call_max_usd = per_call_max_usd
         self.per_phase_max_usd = per_phase_max_usd
         self.per_run_max_usd = per_run_max_usd
         self.spike_ratio = spike_ratio
         self.spike_window = spike_window
+        self.min_spike_warn_usd = min_spike_warn_usd
         self._phase_spend: float = 0.0
         self._run_spend: float = 0.0
         self._history: deque[float] = deque(maxlen=spike_window)
@@ -74,7 +76,11 @@ class CostGuard:
             # Spike detection
             if self._history:
                 avg = sum(self._history) / len(self._history)
-                if avg > 0 and estimated_cost > self.spike_ratio * avg:
+                if (
+                    avg > 0
+                    and estimated_cost >= self.min_spike_warn_usd
+                    and estimated_cost > self.spike_ratio * avg
+                ):
                     return CostAction.WARN
 
             return CostAction.ALLOW

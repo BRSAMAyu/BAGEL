@@ -47,6 +47,7 @@ class ProbeConfig(StrictBaseModel):
     preflight_type_profiling: bool = True
     volatility_reexecutions: int = 3
     max_tiebreaker_probes: int = 2
+    probe_mode: Literal["adversarial", "random"] = "adversarial"
 
 
 class RevisionConfig(StrictBaseModel):
@@ -66,6 +67,8 @@ class StaticAnalysisConfig(StrictBaseModel):
     identity_fallback: str = "lexical_structural_hybrid"
     extract_necessity_max_distance: int = 2
     extract_necessity_max_new_beliefs: int = 5
+    omitted_audit_enabled: bool = True
+    shadow_graph_projection: bool = True
 
 
 class ModelRoleConfig(StrictBaseModel):
