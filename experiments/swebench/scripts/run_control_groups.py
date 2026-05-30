@@ -71,7 +71,7 @@ def _run_single_baseline(
             sampler = BestOfNSampler(model, env, n=3)
             best_attempt = sampler.run_multi_attempts(
                 task=task,
-                base_config={"agent": agent_config},
+                agent_config=agent_config,
             )
             return best_attempt.get("patch", ""), "completed"
 

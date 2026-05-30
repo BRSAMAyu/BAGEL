@@ -1,87 +1,108 @@
+"""Reflexion Baseline Agent — Shinn et al., NeurIPS 2023.
+
+Implements the multi-attempt Reflexion protocol:
+1. Run a complete agent attempt.
+2. On test failure, generate a verbal reflection.
+3. Reset the workspace (git reset --hard).
+4. Start a new attempt with accumulated reflections injected into the prompt.
+5. Repeat up to max_attempts.
+
+The ``run()`` method is the standard entry point (matching DefaultAgent API)
+and internally orchestrates the multi-attempt loop.
+"""
 import logging
+
 from minisweagent.agents.default import DefaultAgent
 from minisweagent import Environment, Model
 
+
 class ReflexionAgent(DefaultAgent):
-    """
-    Standard Reflexion Baseline Agent.
-    Implements multi-attempt verbal self-reflections over test failures,
-    resetting the git workspace, and preserving API cost tracking.
-    """
     def __init__(self, model: Model, env: Environment, **kwargs):
         super().__init__(model, env, **kwargs)
         self.reflections: list[str] = []
-        self.logger = logging.getLogger("bagel.baselines.reflexion_baseline.agent")
+        self.logger = logging.getLogger("bagel.baselines.reflexion")
 
-    def run_reflexion_pipeline(self, task: str = "", max_attempts: int = 3, **kwargs) -> dict:
-        """
-        Coordinates the outer multi-attempt Reflexion loop.
-        """
+    def run(self, task: str = "", max_attempts: int = 3, **kwargs) -> dict:
+        """Multi-attempt Reflexion loop — standard entry point."""
         last_result = {}
         for attempt in range(max_attempts):
-            self.logger.info(f"Reflexion Attempt {attempt + 1}/{max_attempts} starting.")
-            
-            # Reset SUT workspace to clean state before starting the new attempt
+            self.logger.info(f"Reflexion attempt {attempt + 1}/{max_attempts}")
+
+            # Reset workspace between attempts
             if attempt > 0:
-                self.logger.info("Resetting sandbox environment to clean baseline.")
-                self.env.execute({"command": "git reset --hard && git clean -fd"})
-                
-            # Compile reflections into system template
-            self.messages = []
+                try:
+                    self.env.execute({"command": "git reset --hard && git clean -fd"})
+                except Exception:
+                    self.logger.warning("Workspace reset failed — continuing.")
+
+            # Build system prompt with accumulated reflections
             system_prompt = self.config.system_template
             if self.reflections:
-                system_prompt += "\n\n[Reflexion HISTORY] Review your past failed attempts and reflections:\n"
+                system_prompt += "\n\n[PAST REFLECTIONS]\n"
                 for idx, ref in enumerate(self.reflections):
-                    system_prompt += f"Attempt {idx+1} Reflection: {ref}\n"
-                    
-            self.messages = [
-                self.model.format_message(role="system", content=self._render_template(system_prompt)),
-                self.model.format_message(role="user", content=self._render_template(self.config.instance_template)),
-            ]
-            
-            # Execute one complete agent attempt
-            last_result = self.run_single_attempt()
-            
-            # Verify SUT test correctness to decide if attempt failed
-            test_run = self.env.execute({"command": "pytest"})
-            test_output = test_run.get("output", "")
-            test_failed = test_run.get("returncode", 0) != 0 or "fail" in test_output.lower()
-            
-            if not test_failed:
-                self.logger.info(f"Reflexion Attempt {attempt + 1} Succeeded! Tests passed.")
-                break
+                    system_prompt += f"Attempt {idx + 1} failed. Reflection: {ref}\n"
+                system_prompt += "\nConsider these reflections carefully.\n"
+
+            # Inject reflections by temporarily overriding the template
+            original_template = self.config.system_template
+            self.config.system_template = system_prompt
+
+            # Reset message history for a fresh attempt.
+            # Keep cumulative self.cost and self.n_calls across all attempts.
+            self.messages = []
+
+            # Run one complete attempt
+            try:
+                last_result = super().run(task=task, **kwargs)
+            except Exception as e:
+                self.logger.warning(f"Attempt {attempt + 1} crashed: {e}")
+                last_result = {"exit_status": type(e).__name__, "submission": ""}
+
+            # Restore original template
+            self.config.system_template = original_template
+
+            # Check if the attempt succeeded by running tests
+            test_passed = self._check_tests()
+
+            if test_passed:
+                self.logger.info(f"Attempt {attempt + 1} succeeded!")
+                return last_result
             else:
-                self.logger.warning(f"Reflexion Attempt {attempt + 1} Failed! Generating verbal reflection.")
-                self._generate_reflection(test_output)
-                
+                self.logger.info(f"Attempt {attempt + 1} failed — generating reflection.")
+                self._generate_reflection()
+
         return last_result
 
-    def run_single_attempt(self) -> dict:
-        """Runs the inner step loop until exit status is reached."""
-        while True:
-            try:
-                self.step()
-            except Exception as e:
-                self.handle_uncaught_exception(e)
-                raise
-            if self.messages[-1].get("role") == "exit":
-                break
-        return self.messages[-1].get("extra", {})
-
-    def _generate_reflection(self, test_output: str) -> None:
-        """Generates reflection using model query and updates cost metrics."""
-        prompt = (
-            "Review the failing test output below. Reflect on why the previous changes failed. "
-            "Explain exactly what is wrong and what needs to be changed next.\n"
-            f"Test Output:\n{test_output[:1500]}"
-        )
-        self.n_calls += 1
+    def _check_tests(self) -> bool:
+        """Run the test suite in the sandbox to check current patch."""
         try:
-            # Query LLM and update API cost
+            result = self.env.execute({"command": "python -m pytest -x -q 2>&1 | tail -5"})
+            output = result.get("output", "") if isinstance(result, dict) else str(result)
+            return "passed" in output.lower() and "failed" not in output.lower()
+        except Exception:
+            return False
+
+    def _generate_reflection(self) -> None:
+        """Generate a verbal reflection on the failure."""
+        # Collect recent observations as context for the reflection
+        recent_output = ""
+        for msg in self.messages[-3:]:
+            content = msg.get("content", "")
+            if content:
+                recent_output += content[:1000] + "\n"
+
+        prompt = (
+            "You are reflecting on a failed coding attempt. "
+            "Briefly explain what went wrong and what to try differently.\n\n"
+            f"Recent output:\n{recent_output[:2000]}"
+        )
+        try:
             response = self.model.query([{"role": "user", "content": prompt}])
-            self.cost += response.get("extra", {}).get("cost", 0.0)
-            reflection = response.get("content", "Reflect: Critical import boundaries failed.")
-            self.reflections.append(reflection)
-        except Exception as ref_err:
-            self.logger.error(f"Reflection generation query failed: {ref_err}")
-            self.reflections.append("Fallback: Refine coding path logic.")
+            reflection = response.get("content", "")
+            cost = response.get("extra", {}).get("cost", 0.0)
+            self.cost += cost
+            self.n_calls += 1
+            self.reflections.append(reflection[:500])
+        except Exception as e:
+            self.logger.warning(f"Reflection generation failed: {e}")
+            self.reflections.append("Previous approach failed. Try a different strategy.")
