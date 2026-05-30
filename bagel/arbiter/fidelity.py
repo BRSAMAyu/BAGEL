@@ -46,6 +46,16 @@ def count_diff_lines_for_file(patch: str, filepath: str) -> int:
     return lines_changed
 
 
+def _extract_path_like_contracts(api_contracts: list[str]) -> set[str]:
+    """Extract concrete file-like contract references from frozen context."""
+    frozen: set[str] = set()
+    pattern = re.compile(r"(?<![\w/.-])([\w./-]+\.(?:py|js|ts|tsx|go|rs|java|c|cpp|h|json|yaml|yml|toml))(?![\w/.-])")
+    for contract in api_contracts:
+        for match in pattern.finditer(contract):
+            frozen.add(match.group(1).lstrip("./"))
+    return frozen
+
+
 def compute_fidelity(
     patch: str,
     contract: ProxyInterventionContract,
@@ -83,11 +93,9 @@ def compute_fidelity(
 
     # Check frozen context violation: did we touch files referenced in frozen context?
     frozen_violation = 0.0
-    frozen_files: set[str] = set()
-    # Upstream beliefs often reference files via valid_while and valid_while_structured
-    for vw in contract.frozen_context.api_contracts:
-        # Parse file references from valid_while strings like "target function and test contract unchanged"
-        pass  # valid_while strings are descriptive, not file paths
+    frozen_files = _extract_path_like_contracts(list(contract.frozen_context.api_contracts))
+    if frozen_files and any(f in frozen_files and f not in allowed_files for f in changed_files):
+        frozen_violation = 1.0
     # Check workspace_snapshot: if a frozen workspace was specified and we changed files
     # that are NOT in the allowed scope, that's a violation
     if contract.frozen_context.workspace_snapshot and changed_files:

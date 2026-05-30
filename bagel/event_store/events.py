@@ -57,6 +57,7 @@ EXTENSION_EVENT_TYPES: set[str] = {
     "ProxyInterventionRecorded",
     "EnvironmentWatchdogTriggered",
     "LazyEvaluationTierSelected",
+    "ModelRouted",
 }
 
 EVENT_TYPES: set[str] = REQUIRED_EVENT_TYPES | EXTENSION_EVENT_TYPES

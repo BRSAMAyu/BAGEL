@@ -13,6 +13,15 @@ from bagel.cli.chat.permissions import PermissionManager, PermissionMode
 from bagel.cli.config.settings import ConfigSubsystem
 from bagel.cli.runtime_factory import build_cli_runtime
 from bagel.cli.tui.css import SCREEN_CSS
+from bagel.cli.tui.screens.approval_screen import ApprovalScreen
+from bagel.cli.tui.screens.command_palette import CommandPaletteScreen
+from bagel.cli.tui.screens.cost_screen import CostScreen
+from bagel.cli.tui.screens.diff_screen import DiffScreen
+from bagel.cli.tui.screens.evidence_screen import EvidenceScreen
+from bagel.cli.tui.screens.graph_screen import GraphScreen
+from bagel.cli.tui.screens.plan_screen import PlanScreen
+from bagel.cli.tui.screens.review_screen import ReviewScreen
+from bagel.cli.tui.screens.test_results import ResultsScreen
 
 
 class HelpScreen(Screen):
@@ -55,8 +64,30 @@ class BagelTUIApp(App):
 
     BINDINGS = [
         ("ctrl+h", "show_help", "Help"),
+        ("f1", "show_plan", "Plan"),
+        ("f2", "show_graph", "Graph"),
+        ("f3", "show_tests", "Tests"),
+        ("f4", "show_evidence", "Evidence"),
+        ("f5", "show_cost", "Cost"),
+        ("f6", "show_review", "Review"),
+        ("f7", "show_diff", "Diff"),
+        ("ctrl+p", "show_palette", "Palette"),
+        ("ctrl+a", "show_approval", "Approval"),
         ("ctrl+q", "quit", "Quit"),
     ]
+
+    SCREENS = {
+        "plan": PlanScreen,
+        "graph": GraphScreen,
+        "tests": ResultsScreen,
+        "evidence": EvidenceScreen,
+        "cost": CostScreen,
+        "review": ReviewScreen,
+        "diff": DiffScreen,
+        "palette": CommandPaletteScreen,
+        "approval": ApprovalScreen,
+        "help": HelpScreen,
+    }
 
     def __init__(
         self,
@@ -103,3 +134,30 @@ class BagelTUIApp(App):
 
     def action_show_help(self) -> None:
         self.push_screen(HelpScreen())
+
+    def action_show_plan(self) -> None:
+        self.push_screen("plan")
+
+    def action_show_graph(self) -> None:
+        self.push_screen("graph")
+
+    def action_show_tests(self) -> None:
+        self.push_screen("tests")
+
+    def action_show_evidence(self) -> None:
+        self.push_screen("evidence")
+
+    def action_show_cost(self) -> None:
+        self.push_screen("cost")
+
+    def action_show_review(self) -> None:
+        self.push_screen("review")
+
+    def action_show_diff(self) -> None:
+        self.push_screen("diff")
+
+    def action_show_palette(self) -> None:
+        self.push_screen("palette")
+
+    def action_show_approval(self) -> None:
+        self.push_screen("approval")

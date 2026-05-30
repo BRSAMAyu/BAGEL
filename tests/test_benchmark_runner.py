@@ -11,6 +11,9 @@ from bagel.benchmarks.benchmark_runner import BenchmarkRunner, ADAPTER_MAP
 from bagel.benchmarks.diagnostic.generator import generate_diagnostic_suite
 from bagel.adapters.swebench_adapter import SWEBenchAdapter
 from bagel.adapters.terminal_bench_adapter import TerminalBenchAdapter
+from bagel.adapters.devbench_adapter import DevBenchAdapter
+from bagel.adapters.realbench_adapter import RealBenchAdapter
+from bagel.adapters.webarena_adapter import WebArenaAdapter
 from bagel.schemas.task import AgentConfig, CodingTask, TaskResult
 
 
@@ -24,6 +27,15 @@ class TestAdapterMap:
 
     def test_terminal_bench_mapped(self):
         assert ADAPTER_MAP["terminal_bench"] == TerminalBenchAdapter
+
+    def test_realbench_mapped(self):
+        assert ADAPTER_MAP["realbench_jsonl"] == RealBenchAdapter
+
+    def test_devbench_mapped(self):
+        assert ADAPTER_MAP["devbench_json"] == DevBenchAdapter
+
+    def test_webarena_mapped(self):
+        assert ADAPTER_MAP["webarena_json"] == WebArenaAdapter
 
     def test_diagnostic_mapped(self):
         assert ADAPTER_MAP["diagnostic_jsonl"] == SWEBenchAdapter
@@ -84,6 +96,23 @@ class TestBenchmarkRunner:
         result = runner.run_suite(suite_path, max_tasks=3)
         for r in result["results"]:
             assert "baseline_kind" in r.get("metrics", {})
+
+    def test_task_source_selects_specific_adapter(self, tmp_path):
+        runner = BenchmarkRunner(output_dir=tmp_path / "runs")
+        task = CodingTask(
+            task_id="w1",
+            name="web",
+            repo_path=tmp_path,
+            test_command="echo ok",
+            description="navigate",
+            benchmark_source="webarena",
+        )
+        default = SWEBenchAdapter()
+        cache = {SWEBenchAdapter: default}
+
+        selected = runner._adapter_for_task(task, default, cache)
+
+        assert isinstance(selected, WebArenaAdapter)
 
 
 # ---------------------------------------------------------------------------

@@ -121,7 +121,7 @@ def run_ablation_matrix(
     # Split results by variant
     variant_results: dict[str, list[TaskResult]] = {}
     for r in report.results:
-        kind = r.metrics.get("baseline_kind", "bagel_full")
+        kind = r.metrics.get("baseline_kind") or "bagel_full"
         variant_results.setdefault(kind, []).append(r)
 
     # Compute per-variant metrics
@@ -202,7 +202,7 @@ def compute_cost_curves(results: list[TaskResult], n_buckets: int = 10) -> dict[
     """
     by_agent: dict[str, list[TaskResult]] = {}
     for r in results:
-        kind = r.metrics.get("baseline_kind", "bagel_full")
+        kind = r.metrics.get("baseline_kind") or "bagel_full"
         by_agent.setdefault(kind, []).append(r)
 
     curves: dict[str, dict[str, Any]] = {}
@@ -259,7 +259,7 @@ def export_statistical_report(
 
     by_agent: dict[str, list[TaskResult]] = {}
     for r in results:
-        kind = r.metrics.get("baseline_kind", baseline_kind)
+        kind = r.metrics.get("baseline_kind") or baseline_kind
         by_agent.setdefault(kind, []).append(r)
 
     report: dict[str, Any] = {"agents": {}}

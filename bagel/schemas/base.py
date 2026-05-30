@@ -70,6 +70,7 @@ class EventType(StrEnum):
     ProxyInterventionRecorded = "ProxyInterventionRecorded"
     EnvironmentWatchdogTriggered = "EnvironmentWatchdogTriggered"
     LazyEvaluationTierSelected = "LazyEvaluationTierSelected"
+    ModelRouted = "ModelRouted"
 
 
 def new_id(prefix: str) -> str:

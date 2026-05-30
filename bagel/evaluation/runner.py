@@ -296,7 +296,7 @@ class ExperimentRunner:
             agent_res = [
                 r for r in results
                 if r.metrics.get("baseline_kind") == kind
-                or (kind == "bagel_full" and r.metrics.get("baseline_kind") is None)
+                or (kind == "bagel_full" and not r.metrics.get("baseline_kind"))
             ]
             if agent_res:
                 success_values = [1.0 if r.success else 0.0 for r in agent_res]

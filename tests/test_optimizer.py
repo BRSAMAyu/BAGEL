@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -7,10 +8,38 @@ import pytest
 from bagel.config.loader import BagelConfig
 from bagel.optimizer.benchmark_runner import OptimizerBenchmarkRunner
 from bagel.optimizer.failure_clusterer import FailureCluster, FailureClusterer
-from bagel.optimizer.improvement_planner import ImprovementPlanner
+from bagel.optimizer.improvement_planner import ImprovementPlan, ImprovementPlanner
 from bagel.optimizer.metrics_analyzer import MetricsAnalyzer
 from bagel.optimizer.module_attributor import ModuleAttributor
+from bagel.optimizer.patch_executor import PatchExecutor
 from bagel.schemas.task import AgentConfig, TaskResult
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        text=True,
+        capture_output=True,
+        check=False,
+        env={
+            "GIT_AUTHOR_NAME": "BAGEL Test",
+            "GIT_AUTHOR_EMAIL": "bagel@example.com",
+            "GIT_COMMITTER_NAME": "BAGEL Test",
+            "GIT_COMMITTER_EMAIL": "bagel@example.com",
+        },
+    )
+
+
+def _clean_git_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert _git(repo, "init").returncode == 0
+    target = repo / "module.py"
+    target.write_text("VALUE = 1\n", encoding="utf-8")
+    assert _git(repo, "add", "module.py").returncode == 0
+    assert _git(repo, "commit", "-m", "initial").returncode == 0
+    return repo
 
 
 def _result(task_id: str, success: bool, kind: str = "bagel_full") -> TaskResult:
@@ -80,6 +109,93 @@ def test_module_attributor_and_planner() -> None:
     )
     assert any(plan.allowed_automatic for plan in plans)
     assert {plan.suspected_module for plan in plans} >= {"ProbeEngine", "Arbiter"}
+
+
+def test_patch_executor_applies_machine_patch_and_validates(tmp_path: Path) -> None:
+    repo = _clean_git_repo(tmp_path)
+    patch = """diff --git a/module.py b/module.py
+--- a/module.py
++++ b/module.py
+@@ -1 +1 @@
+-VALUE = 1
++VALUE = 2
+"""
+    plan = ImprovementPlan(
+        title="safe patch",
+        suspected_module="ProbeEngine",
+        allowed_automatic=True,
+        proposed_changes=[patch],
+        validation_commands=["git diff --check"],
+        rationale="test",
+    )
+
+    results = PatchExecutor().execute([plan], repo, logs_dir=tmp_path / "logs")
+
+    assert results[0].accepted is True
+    assert (repo / "module.py").read_text(encoding="utf-8") == "VALUE = 2\n"
+
+
+def test_patch_executor_refuses_dirty_workspace(tmp_path: Path) -> None:
+    repo = _clean_git_repo(tmp_path)
+    (repo / "manual.txt").write_text("user work\n", encoding="utf-8")
+    plan = ImprovementPlan(
+        title="safe patch",
+        suspected_module="ProbeEngine",
+        allowed_automatic=True,
+        proposed_changes=[
+            "diff --git a/module.py b/module.py\n--- a/module.py\n+++ b/module.py\n@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n"
+        ],
+        rationale="test",
+    )
+
+    results = PatchExecutor().execute([plan], repo, logs_dir=tmp_path / "logs")
+
+    assert results[0].attempted is False
+    assert "dirty" in results[0].reason
+    assert (repo / "manual.txt").exists()
+
+
+def test_patch_executor_rolls_back_failed_validation(tmp_path: Path) -> None:
+    repo = _clean_git_repo(tmp_path)
+    patch = """diff --git a/module.py b/module.py
+--- a/module.py
++++ b/module.py
+@@ -1 +1 @@
+-VALUE = 1
++VALUE = 3
+"""
+    plan = ImprovementPlan(
+        title="bad patch",
+        suspected_module="ProbeEngine",
+        allowed_automatic=True,
+        proposed_changes=[patch],
+        validation_commands=["git diff --exit-code"],
+        rationale="test",
+    )
+
+    results = PatchExecutor().execute([plan], repo, logs_dir=tmp_path / "logs")
+
+    assert results[0].accepted is False
+    assert "validation failed" in results[0].reason
+    assert (repo / "module.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def test_patch_executor_records_non_machine_plan_without_applying(tmp_path: Path) -> None:
+    repo = _clean_git_repo(tmp_path)
+    plan = ImprovementPlan(
+        title="natural language",
+        suspected_module="Arbiter",
+        allowed_automatic=True,
+        proposed_changes=["Lower entropy threshold after reviewing traces."],
+        rationale="test",
+    )
+
+    results = PatchExecutor().execute([plan], repo, results_path=tmp_path / "execution.json")
+
+    assert results[0].attempted is False
+    assert "no machine-applicable" in results[0].reason
+    assert (tmp_path / "execution.json").exists()
+    assert (repo / "module.py").read_text(encoding="utf-8") == "VALUE = 1\n"
 
 
 def test_test_split_refuses_auto_optimization(tmp_path: Path) -> None:

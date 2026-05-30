@@ -174,6 +174,20 @@ class TestFidelityScopeViolation:
         assert result["frozen_context_violation"] == 1.0
         assert result["low_fidelity"] is True
 
+    def test_frozen_api_contract_file_violation(self):
+        """Concrete files named in frozen API contracts are protected even without a snapshot id."""
+        contract = _make_contract(allowed_files=["my_module.py"])
+        contract = contract.model_copy(update={
+            "frozen_context": contract.frozen_context.model_copy(update={
+                "api_contracts": ["other_module.py public API unchanged"],
+                "workspace_snapshot": None,
+            })
+        })
+
+        result = compute_fidelity(_SCOPE_VIOLATION_PATCH, contract)
+
+        assert result["frozen_context_violation"] == 1.0
+
     def test_action_scope_excess(self):
         """Changing more files than allowed increases scope excess."""
         contract = _make_contract(allowed_files=["my_module.py"])

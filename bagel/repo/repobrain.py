@@ -85,6 +85,7 @@ class RepoBrain:
         """Build a complete index of the codebase."""
         started = time.time()
         count = 0
+        self.files.clear()
         for path in sorted(self.root.rglob("*")):
             if not path.is_file() or self._ignored(path):
                 continue
@@ -153,6 +154,9 @@ class RepoBrain:
                 lang = self._language(path)
                 if lang != "unknown":
                     self.files[rel] = self._index_file(path, rel, lang)
+                    reindexed += 1
+                else:
+                    self.files.pop(rel, None)
                     reindexed += 1
 
         self._rebuild_derived_indexes()

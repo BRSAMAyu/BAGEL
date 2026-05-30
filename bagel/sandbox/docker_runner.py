@@ -111,7 +111,10 @@ class DockerSandbox(LocalSandbox):
         argv.extend(["-e", "XDG_CACHE_HOME=/workspace/.cache_isolated"])
 
         argv.append(self.image)
-        argv.extend(["/bin/sh", "-c", command])
+        try:
+            argv.extend(shlex.split(command))
+        except ValueError as exc:
+            raise ValueError(f"invalid docker sandbox command: {exc}") from exc
         return argv
 
     def run_command(
@@ -129,7 +132,7 @@ class DockerSandbox(LocalSandbox):
             network_enabled = True
 
         # Validate command against blocklist/allowed-list (inherited from LocalSandbox)
-        self._validate_command(command)
+        self._validate_command(command, cwd=cwd)
 
         argv = self._build_docker_argv(
             command, cwd,

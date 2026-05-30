@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,11 @@ _TEST_RUNNERS: dict[str, str] = {
     "c": "ctest --output-on-failure",
 }
 
+_COPY_IGNORE = shutil.ignore_patterns(
+    ".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
+    ".ruff_cache", "runs", "node_modules", "swebench_repos", "ratty", ".DS_Store",
+)
+
 
 class DevBenchAdapter(BaseAdapter):
     """Adapter for DevBench: full lifecycle 5-stage evaluation."""
@@ -29,8 +35,7 @@ class DevBenchAdapter(BaseAdapter):
         raw = metadata.get("raw", {})
 
         if task.repo_path.exists():
-            import shutil
-            shutil.copytree(task.repo_path, workspace, dirs_exist_ok=True)
+            shutil.copytree(task.repo_path, workspace, dirs_exist_ok=True, ignore=_COPY_IGNORE)
 
         stages_dir = workspace / ".bagel" / "stages"
         stages_dir.mkdir(parents=True, exist_ok=True)

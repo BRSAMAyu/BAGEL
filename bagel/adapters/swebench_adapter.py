@@ -1,11 +1,28 @@
 from __future__ import annotations
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from bagel.adapters.base_adapter import BaseAdapter
 from bagel.schemas.task import CodingTask
+
+
+_COPY_IGNORE = shutil.ignore_patterns(
+    ".git",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "runs",
+    "node_modules",
+    "swebench_repos",
+    "ratty",
+    ".DS_Store",
+)
 
 
 class SWEBenchAdapter(BaseAdapter):
@@ -16,9 +33,8 @@ class SWEBenchAdapter(BaseAdapter):
         repo_target = run_dir / "repo"
         repo_target.mkdir(parents=True, exist_ok=True)
 
-        import shutil
         if task.repo_path.exists():
-            shutil.copytree(task.repo_path, repo_target, dirs_exist_ok=True)
+            shutil.copytree(task.repo_path, repo_target, dirs_exist_ok=True, ignore=_COPY_IGNORE)
 
         # Retrieve base_commit and test_patch if any
         metadata = task.metadata if isinstance(task.metadata, dict) else {}

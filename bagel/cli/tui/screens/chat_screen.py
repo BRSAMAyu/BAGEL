@@ -129,12 +129,45 @@ class ChatScreen(Screen):
 
         try:
             # Execute actual repair loop via BagelRuntime
-            res = app.runtime.run_task(task)
+            previous_callback = getattr(app.runtime, "event_callback", None)
+            app.runtime.event_callback = self._runtime_event_callback
+            try:
+                res = app.runtime.run_task(task)
+            finally:
+                app.runtime.event_callback = previous_callback
             
             # Post final outcome to main thread
             self.app.call_from_thread(self.post_repair_results, res)
         except Exception as e:
             self.app.call_from_thread(self.post_error, f"Error running repair: {e}")
+
+    def _runtime_event_callback(self, event_type: str, payload: dict, actor: str | None = None) -> None:
+        if event_type not in {
+            "IterationStarted",
+            "ToolStepCompleted",
+            "ModelRouted",
+            "LazyEvaluationTierSelected",
+            "FeedbackReceived",
+            "BudgetExhausted",
+        }:
+            return
+        self.app.call_from_thread(self.post_runtime_event, event_type, payload, actor)
+
+    def post_runtime_event(self, event_type: str, payload: dict, actor: str | None = None) -> None:
+        msg_list = self.query_one("#message_list", MessageList)
+        if event_type == "ToolStepCompleted":
+            tool = payload.get("tool", "tool")
+            status = "ok" if payload.get("success") else "failed"
+            summary = str(payload.get("output_summary", ""))[:180]
+            msg_list.add_message("assistant", f"`{tool}` {status}: {summary}")
+            return
+        if event_type == "ModelRouted":
+            msg_list.add_message("assistant", f"route `{payload.get('context')}` -> {payload.get('tier')} / {payload.get('selected_model')}")
+            return
+        if event_type == "LazyEvaluationTierSelected":
+            msg_list.add_message("assistant", f"lazy tier {payload.get('tier')} selected; frontier={payload.get('frontier_size')}")
+            return
+        msg_list.add_message("assistant", f"{actor or 'runtime'}:{event_type}")
 
     def post_repair_results(self, res) -> None:
         """Main thread callback to render results and refresh dashboard widgets."""

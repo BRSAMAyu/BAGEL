@@ -97,6 +97,8 @@ def test_expand_condensed():
     source_ids = fig.expand_condensed(condensed_id)
     assert len(source_ids) == 35
     assert fig.graph.nodes[condensed_id]["status"] == "expanded"
+    assert all(source_id in fig.graph for source_id in source_ids)
+    assert all(fig.graph.nodes[source_id]["node_type"] == "belief" for source_id in source_ids)
 
     # Non-existent node returns empty
     assert fig.expand_condensed("nonexistent") == []

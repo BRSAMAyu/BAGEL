@@ -52,7 +52,18 @@ def run_optimization_iteration(
         failure_rows,
     )
 
-    PatchExecutor().write_plan(plans, output_dir / "optimization_plan.json")
+    patch_executor = PatchExecutor()
+    patch_executor.write_plan(plans, output_dir / "optimization_plan.json")
+    patch_execution_path = output_dir / "optimization_execution.json"
+    if auto_optimize:
+        patch_executor.execute(
+            plans,
+            Path.cwd(),
+            logs_dir=output_dir / "patch_logs",
+            results_path=patch_execution_path,
+        )
+    else:
+        patch_execution_path.write_text("[]\n", encoding="utf-8")
     writer = OptimizationReportWriter()
     setup = writer.setup_snapshot(
         config_path=config_path,
@@ -75,4 +86,5 @@ def run_optimization_iteration(
         "experiment_report_json": str(report_json),
         "experiment_report_md": str(output_dir / "experiment_report.md"),
         "optimization_plan": str(output_dir / "optimization_plan.json"),
+        "optimization_execution": str(patch_execution_path),
     }

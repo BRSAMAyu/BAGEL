@@ -18,6 +18,16 @@ from bagel.evaluation.metrics import compute_metrics
 from bagel.evaluation.statistics import bootstrap_ci, cohens_d, mcnemar_test
 
 
+def _agent_kind(result: dict[str, Any], default: str = "bagel_full") -> str:
+    metrics = result.get("metrics") if isinstance(result.get("metrics"), dict) else {}
+    value = result.get("baseline_kind") or result.get("agent_kind") or metrics.get("baseline_kind")
+    return str(value or default)
+
+
+def _is_success(result: dict[str, Any]) -> bool:
+    return bool(result.get("success", result.get("resolved", False)))
+
+
 # ---------------------------------------------------------------------------
 # 1. Summary Tables
 # ---------------------------------------------------------------------------
@@ -31,17 +41,17 @@ def generate_summary_table(
     Columns: Agent | Tasks | Solved | Rate | 95% CI | Avg Cost
     """
     if agents is None:
-        agents = sorted({r.get("baseline_kind", r.get("agent_kind", "unknown")) for r in results})
+        agents = sorted({_agent_kind(r) for r in results})
 
     rows: list[dict[str, Any]] = []
     for agent in agents:
-        agent_results = [r for r in results if r.get("baseline_kind", r.get("agent_kind")) == agent]
+        agent_results = [r for r in results if _agent_kind(r) == agent]
         if not agent_results:
             continue
         total = len(agent_results)
-        solved = sum(1 for r in agent_results if r.get("success") or r.get("resolved"))
+        solved = sum(1 for r in agent_results if _is_success(r))
         rate = solved / total if total > 0 else 0.0
-        success_values = [1.0 if (r.get("success") or r.get("resolved")) else 0.0 for r in agent_results]
+        success_values = [1.0 if _is_success(r) else 0.0 for r in agent_results]
         low, high = bootstrap_ci(success_values, n_bootstrap=1000)
         costs = [r.get("metrics", {}).get("tool_call_count", r.get("tool_call_count", 0)) for r in agent_results]
         avg_cost = sum(costs) / len(costs) if costs else 0.0
@@ -74,7 +84,7 @@ def generate_latex_table(
 ) -> str:
     """Generate a LaTeX table of agent results."""
     if agents is None:
-        agents = sorted({r.get("baseline_kind", r.get("agent_kind", "unknown")) for r in results})
+        agents = sorted({_agent_kind(r) for r in results})
 
     lines = [
         r"\begin{table}[ht]",
@@ -88,11 +98,11 @@ def generate_latex_table(
     ]
 
     for agent in agents:
-        agent_results = [r for r in results if r.get("baseline_kind", r.get("agent_kind")) == agent]
+        agent_results = [r for r in results if _agent_kind(r) == agent]
         if not agent_results:
             continue
         total = len(agent_results)
-        solved = sum(1 for r in agent_results if r.get("success") or r.get("resolved"))
+        solved = sum(1 for r in agent_results if _is_success(r))
         rate = solved / total if total > 0 else 0.0
         costs = [r.get("metrics", {}).get("tool_call_count", r.get("tool_call_count", 0)) for r in agent_results]
         avg_cost = sum(costs) / len(costs) if costs else 0.0
@@ -118,16 +128,16 @@ def generate_ablation_table(
 
     Columns: Variant | Rate | Delta | McNemar p | Cohen's d
     """
-    baseline_solved = sum(1 for r in baseline_results if r.get("success") or r.get("resolved"))
+    baseline_solved = sum(1 for r in baseline_results if _is_success(r))
     baseline_total = len(baseline_results)
     baseline_rate = baseline_solved / baseline_total if baseline_total > 0 else 0.0
-    baseline_by_task = {r.get("task_id"): (r.get("success") or r.get("resolved")) for r in baseline_results}
+    baseline_by_task = {r.get("task_id"): _is_success(r) for r in baseline_results}
 
     lines = ["| Variant | Rate | Δ Rate | McNemar p | Cohen's d |",
              "|---------|------|--------|-----------|-----------|"]
 
     for variant, results in sorted(ablation_results.items()):
-        solved = sum(1 for r in results if r.get("success") or r.get("resolved"))
+        solved = sum(1 for r in results if _is_success(r))
         total = len(results)
         rate = solved / total if total > 0 else 0.0
         delta = rate - baseline_rate
@@ -137,7 +147,7 @@ def generate_ablation_table(
         for r in results:
             tid = r.get("task_id")
             if tid in baseline_by_task:
-                pairs.append((baseline_by_task[tid], r.get("success") or r.get("resolved")))
+                pairs.append((baseline_by_task[tid], _is_success(r)))
         _, p_val = mcnemar_test(pairs) if len(pairs) >= 5 else (0.0, 1.0)
 
         # Cohen's d
@@ -266,7 +276,7 @@ def export_paper_artifacts(
         "experiment_name": experiment_name,
         "generated_at": time.time(),
         "total_results": len(results),
-        "agents": sorted({r.get("baseline_kind", r.get("agent_kind", "unknown")) for r in results}),
+        "agents": sorted({_agent_kind(r) for r in results}),
     }
     path = output_dir / f"{experiment_name}_metadata.json"
     path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")

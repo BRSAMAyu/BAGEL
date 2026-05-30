@@ -135,10 +135,22 @@ class PromptCompiler:
             combined_1 = combined_1 + "\n" + conventions if combined_1 else conventions
         layers.append(combined_1)
         # Stable 2: tool schemas
-        layers.append(tool_schemas)
+        layers.append(PromptCompiler._canonicalize_json_text(tool_schemas))
         # Stable 3: repo index
         layers.append(repo_index)
         return layers
+
+    @staticmethod
+    def _canonicalize_json_text(text: str) -> str:
+        """Return byte-stable JSON for stable prompt fragments when possible."""
+        stripped = text.strip()
+        if not stripped:
+            return text
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            return text
+        return json.dumps(parsed, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
     @staticmethod
     def _build_semi_stable_layers(

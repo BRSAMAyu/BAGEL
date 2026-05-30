@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import time
 from pathlib import Path
@@ -24,7 +25,7 @@ from bagel.graph.shadow_projector import ShadowGraphProjector
 from bagel.graph.snapshots import freeze_graph
 from bagel.models.gateway import ModelGateway
 from bagel.models.prompts import prompt_registry_snapshot
-from bagel.models.router import LazyTierMetrics, ModelRouter, select_lazy_tier
+from bagel.models.router import LazyTierMetrics, ModelRouter, TaskAnalysis, select_lazy_tier
 from bagel.probe.engine import ProbeEngine
 from bagel.probe.degradation import ProbeDegradationTracker
 from bagel.probe.sanity import ProbeSanityChecker
@@ -86,7 +87,7 @@ class BagelRuntime:
         self._model_cost_total = 0.0
         self.budget = TokenBudgetPartition(max_tokens=self.config.runtime.max_tokens, meta_budget_fraction=self.config.runtime.meta_budget_fraction)
         self.event_callback: Callable[[str, dict[str, Any], str | None], None] | None = None
-        self.model_router = ModelRouter(self.config)  # Used for routing log + future model selection
+        self.model_router = ModelRouter(self.config)
         self.lazy_tier_metrics = LazyTierMetrics()
 
     def run_task(self, task: CodingTask) -> TaskResult:
@@ -172,6 +173,11 @@ class BagelRuntime:
         self._event(store, run_id, task.task_id, fig, EventType.GraphInitialized, {"graph_version": fig.version}, actor="graph")
 
         # -- Phase 0: Propose initial beliefs --
+        initial_config = self._route_model_config(
+            "executor", task, workspace, store, fig, run_id, "initial_belief", metrics
+        )
+        if initial_config is not None and isinstance(self.executor, ModelBackedExecutor):
+            self.executor.role_config = initial_config
         belief = self.executor.propose_initial_belief(task, fig)
         if not belief.valid_while_structured:
             belief = belief.model_copy(update={
@@ -365,7 +371,9 @@ class BagelRuntime:
         # Build the intervention contract BEFORE repair to constrain the LLM.
         pre_contract = self._build_repair_contract(target_belief, task, workspace, prev_feedback)
 
-        executor_config = self.config.models.get("executor")
+        executor_config = self._route_model_config(
+            "executor", task, workspace, store, fig, run_id, "repair", metrics
+        )
         augmented_executor = None
         if not executor_config or not executor_config.enabled:
             repair_action = self.executor.propose_repair_action(
@@ -487,6 +495,90 @@ class BagelRuntime:
             if prev_units == curr_units or ifs < 0.01:
                 metrics["wasted_retries"] = metrics.get("wasted_retries", 0) + 1
         return feedback
+
+    def _route_model_config(
+        self,
+        role: str,
+        task: CodingTask,
+        workspace: Workspace,
+        store: SQLiteEventStore | None,
+        fig: FIGStore,
+        run_id: str,
+        context: str,
+        metrics: dict[str, Any] | None = None,
+    ):
+        analysis = self._task_analysis(task, workspace, metrics)
+        if context == "repair" and metrics and self._model_capability_pressure(metrics):
+            analysis = TaskAnalysis(
+                file_count=max(analysis.file_count, len(task.target_files) or 1),
+                cyclomatic_complexity=max(analysis.cyclomatic_complexity, 20.0),
+                touches_public_api=True,
+                is_blame_hotspot=True,
+                dependency_depth=max(analysis.dependency_depth, 10),
+                file_paths=analysis.file_paths,
+                description_keywords=[*(analysis.description_keywords or []), "model_capability_pressure"],
+            )
+        decision = self.model_router.route(analysis)
+        self.model_router.log.record(decision, role, context=context)
+        if store is not None:
+            self._event(
+                store,
+                run_id,
+                task.task_id,
+                fig,
+                EventType.ModelRouted,
+                {
+                    "role": role,
+                    "context": context,
+                    "tier": decision.tier,
+                    "risk_score": decision.risk_score,
+                    "reason": decision.reason,
+                    "selected_model": decision.model_config.model if decision.model_config else None,
+                    "selected_provider": decision.model_config.provider if decision.model_config else None,
+                },
+                actor="model_router",
+            )
+        return decision.model_config or self.config.models.get(role)
+
+    def _task_analysis(
+        self,
+        task: CodingTask,
+        workspace: Workspace,
+        metrics: dict[str, Any] | None = None,
+    ) -> TaskAnalysis:
+        file_paths = list(task.target_files or [])
+        description = task.description or ""
+        keywords = re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{2,}", description.lower())
+        public_api_markers = ("api", "public", "auth", "login", "token", "schema", "database", "__init__.py")
+        touches_public_api = any(any(marker in path.lower() for marker in public_api_markers) for path in file_paths)
+        touches_public_api = touches_public_api or any(word in public_api_markers for word in keywords)
+        complexity = 0.0
+        for rel in file_paths[:12]:
+            path = workspace.root / rel
+            if path.is_file():
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                complexity += text.count(" if ") + text.count(" for ") + text.count(" while ") + text.count(" except ")
+        dependency_depth = min(10, sum(path.count("/") for path in file_paths))
+        return TaskAnalysis(
+            file_count=len(file_paths),
+            cyclomatic_complexity=complexity,
+            touches_public_api=touches_public_api,
+            is_blame_hotspot=bool(metrics and metrics.get("wasted_retry_ratio", 0.0) > 0.5),
+            dependency_depth=dependency_depth,
+            file_paths=file_paths,
+            description_keywords=keywords,
+        )
+
+    def _model_capability_pressure(self, metrics: dict[str, Any]) -> bool:
+        max_iterations = self.config.runtime.max_iterations
+        return (
+            metrics.get("iterations", 0) >= max_iterations * 0.6
+            and metrics.get("wasted_retry_ratio", 0.0) > 0.5
+            and metrics.get("valid_probe_rate", 0.0) > 0.5
+        )
 
     def _record_feedback_shift_metric(
         self,
@@ -676,17 +768,21 @@ class BagelRuntime:
         # Get max conflict from prior iteration if available
         max_conflict = 0.0
 
-        # -- Use AuditCommittee for conditional adversarial triggering --
-        audit_result = self.committee.run_audit(
-            shadow_graph=shadow,
-            feedback=feedback,
-            graph=fig,
-            entropy=0.0,  # will be re-evaluated after matrix build
-            feedback_id=feedback.feedback_id,
-            hub_belief_challenged=has_hub_challenge,
-            is_final_delivery=is_final_delivery,
-            single_auditor_conflict=max_conflict,
-        )
+        # Lazy tier gates expensive audit work. Tiers 1-2 keep attribution local;
+        # tier 3+ may trigger heterogeneous/adversarial audit.
+        if lazy_tier >= 3:
+            audit_result = self.committee.run_audit(
+                shadow_graph=shadow,
+                feedback=feedback,
+                graph=fig,
+                entropy=0.0,  # will be re-evaluated after matrix build
+                feedback_id=feedback.feedback_id,
+                hub_belief_challenged=has_hub_challenge,
+                is_final_delivery=is_final_delivery,
+                single_auditor_conflict=max_conflict,
+            )
+        else:
+            audit_result = self.committee.run_primary_only(shadow, feedback, fig)
 
         primary_audit = audit_result["primary"]
         triggered_adversarial = audit_result["triggered_adversarial"]
@@ -715,7 +811,7 @@ class BagelRuntime:
 
         # -- Probe execution phase --
         probe_feedback: list[FeedbackNode] = []
-        if decision.decision in {"request_probe", "trigger_heterogeneous_audit", "revise_belief"}:
+        if lazy_tier >= 2 and decision.decision in {"request_probe", "trigger_heterogeneous_audit", "revise_belief"}:
             proposed = self.probe_engine.propose_from_decision(decision, task.target_symbol)
             proposed.extend(ProbeProposal.model_validate(item) for item in audit_probes)
             seen_probe_keys: set[tuple[str, str]] = set()
@@ -727,6 +823,10 @@ class BagelRuntime:
                     deduped.append(probe)
             # Degrade to lightweight single-auditor when meta budget exhausted
             probe_limit = 1 if self.budget.meta_budget_exhausted else self.config.probe.max_probes_per_failure
+            if lazy_tier == 2:
+                probe_limit = min(probe_limit, 1)
+            elif lazy_tier == 4:
+                probe_limit = max(probe_limit, self.config.probe.max_probes_per_failure)
             # For heterogeneous audit, ensure probes cover all target beliefs
             if decision.decision == "trigger_heterogeneous_audit" and len(decision.target_beliefs) > 1:
                 covered = set()

@@ -67,6 +67,21 @@ class TestPromptCompiler:
 
         assert result_a.stable_prefix_hash != result_b.stable_prefix_hash
 
+    def test_tool_schema_json_key_order_is_canonicalized(self):
+        pc = self._make_compiler()
+        result_a = pc.compile(
+            **self._default_compile_kwargs(
+                tool_schemas='{"tools":[{"name":"view","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}]}'
+            )
+        )
+        result_b = pc.compile(
+            **self._default_compile_kwargs(
+                tool_schemas='{"tools":[{"parameters":{"properties":{"path":{"type":"string"}},"type":"object"},"name":"view"}]}'
+            )
+        )
+
+        assert result_a.stable_prefix_hash == result_b.stable_prefix_hash
+
     def test_context_hard_limit(self):
         """Large tool_history compiles within a tight budget."""
         pc = self._make_compiler(budget=500)

@@ -28,8 +28,9 @@ class TaskNode:
 class TaskDAG:
     """Manages Genesis task dependencies with invariant checking."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_pending_budget_tokens: int | None = None) -> None:
         self.tasks: dict[str, TaskNode] = {}
+        self.max_pending_budget_tokens = max_pending_budget_tokens
 
     def add_task(self, task: TaskNode) -> None:
         self.tasks[task.id] = task
@@ -76,10 +77,12 @@ class TaskDAG:
         if not roots and self.tasks:
             violations.append("No root tasks found (all tasks have dependencies)")
 
-        # 4. Budget constraint: total budget of pending+running tasks doesn't exceed limit
+        # 4. Budget constraint: total budget of pending+running tasks doesn't exceed configured limit
         total_budget = sum(t.budget_tokens for t in self.tasks.values() if t.status in ("pending", "running"))
-        if total_budget > 0:
-            violations.append(f"Total pending budget: {total_budget} tokens")
+        if self.max_pending_budget_tokens is not None and total_budget > self.max_pending_budget_tokens:
+            violations.append(
+                f"Pending budget {total_budget} exceeds limit {self.max_pending_budget_tokens} tokens"
+            )
 
         return violations
 

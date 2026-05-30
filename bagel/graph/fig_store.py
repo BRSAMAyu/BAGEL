@@ -84,13 +84,7 @@ class FIGStore:
             self.version += 1
 
     def expand_condensed(self, condensed_id: str) -> list[str]:
-        """Mark a condensed node as expanded. Returns source node IDs from the payload.
-
-        Note: Source nodes were physically removed during condensation and cannot
-        be restored to the active graph. The returned IDs are for reference only
-        (e.g., looking up the original events in the event store). The condensed
-        node itself stays in the graph with status='expanded'.
-        """
+        """Restore a condensed node's source nodes into the active graph."""
         if condensed_id not in self.graph:
             return []
         data = self.graph.nodes[condensed_id]
@@ -98,6 +92,22 @@ class FIGStore:
             return []
         payload = data.get("payload", {})
         source_ids = payload.get("source_nodes", [])
+        contract = payload.get("interface_contract", {})
+        for record in contract.get("source_node_records", []):
+            node_id = record.get("id")
+            attrs = record.get("attrs", {})
+            if node_id and node_id not in self.graph:
+                self.graph.add_node(node_id, **attrs)
+        for record in contract.get("edge_records", []):
+            src = record.get("src")
+            dst = record.get("dst")
+            key = record.get("key")
+            attrs = record.get("attrs", {})
+            if src in self.graph and dst in self.graph:
+                self.graph.add_edge(src, dst, key=key, **attrs)
+        for node_id in source_ids:
+            if node_id in self.graph:
+                self.graph.add_edge(condensed_id, node_id, edge_type="condensed_from", payload={})
         data["status"] = "expanded"
         self.version += 1
         return source_ids
@@ -174,6 +184,17 @@ class FIGStore:
                         all_artifacts.add(ref)
                         artifact_map.setdefault(ref, []).append(node_id)
 
+        source_set = set(source_nodes)
+        source_node_records = [
+            {"id": node_id, "attrs": dict(self.graph.nodes[node_id])}
+            for node_id in source_nodes
+        ]
+        edge_records = [
+            {"src": src, "dst": dst, "key": key, "attrs": dict(edata)}
+            for src, dst, key, edata in self.graph.edges(data=True, keys=True)
+            if src in source_set or dst in source_set
+        ]
+
         payload = CondensedNodePayload(
             source_nodes=source_nodes,
             interface_contract={
@@ -182,6 +203,8 @@ class FIGStore:
                 "modified_artifacts": sorted(all_artifacts),
                 "artifact_belief_map": {k: sorted(v) for k, v in artifact_map.items()},
                 "contracts": ["stable belief frontier"],
+                "source_node_records": source_node_records,
+                "edge_records": edge_records,
             },
             belief_index=artifact_map,
             summary_belief=f"Condensed {len(source_nodes)} stable belief nodes.",
@@ -192,8 +215,6 @@ class FIGStore:
             risk_summary={"condensed_node_count": len(source_nodes)},
         )
         self._add_node(payload.condensed_id, "condensed_survivor", "condensed", payload.model_dump(mode="json"))
-        for node_id in source_nodes:
-            self.add_edge(payload.condensed_id, node_id, "condensed_from")
         for node_id in source_nodes:
             if node_id in self.graph:
                 self.graph.remove_node(node_id)

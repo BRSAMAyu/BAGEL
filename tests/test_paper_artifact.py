@@ -45,6 +45,26 @@ class TestSummaryTable:
         assert "bagel_full" in table
         assert "react" in table
 
+    def test_uses_metrics_baseline_kind_from_task_result_payloads(self):
+        results = [
+            {
+                "run_id": "r1",
+                "task_id": "t1",
+                "success": True,
+                "metrics": {"baseline_kind": "", "tool_call_count": 4},
+            },
+            {
+                "run_id": "r2",
+                "task_id": "t1",
+                "success": False,
+                "metrics": {"baseline_kind": "single_pass", "tool_call_count": 2},
+            },
+        ]
+        table = generate_summary_table(results)
+        assert "bagel_full" in table
+        assert "single_pass" in table
+        assert "unknown" not in table
+
     def test_ci_bands(self):
         results = _make_results(20, "bagel_full", 0.8)
         table = generate_summary_table(results)
@@ -143,6 +163,19 @@ class TestExportArtifacts:
         meta = json.loads(meta_path.read_text())
         assert meta["total_results"] == 5
         assert "bagel_full" in meta["agents"]
+
+    def test_metadata_uses_metrics_agent_kind(self, tmp_path):
+        results = [
+            {
+                "run_id": "r1",
+                "task_id": "t1",
+                "success": True,
+                "metrics": {"baseline_kind": "bagel_no_probe", "tool_call_count": 8},
+            }
+        ]
+        export_paper_artifacts(results, tmp_path)
+        meta = json.loads((tmp_path / "bagel_convergence_metadata.json").read_text())
+        assert meta["agents"] == ["bagel_no_probe"]
 
     def test_creates_output_dir(self, tmp_path):
         results = _make_results(5, "bagel_full", 0.8)

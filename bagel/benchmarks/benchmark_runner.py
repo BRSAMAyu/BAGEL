@@ -15,10 +15,13 @@ from pathlib import Path
 from typing import Any
 
 from bagel.adapters.base_adapter import BaseAdapter
+from bagel.adapters.devbench_adapter import DevBenchAdapter
+from bagel.adapters.realbench_adapter import RealBenchAdapter
 from bagel.adapters.swebench_adapter import SWEBenchAdapter
 from bagel.adapters.swebench_live_adapter import SWEBenchLiveAdapter
 from bagel.adapters.swebench_multimodal_adapter import SWEBenchMultimodalAdapter
 from bagel.adapters.terminal_bench_adapter import TerminalBenchAdapter
+from bagel.adapters.webarena_adapter import WebArenaAdapter
 from bagel.benchmarks.manifest import load_benchmark_suite
 from bagel.evaluation.experiment_engine import export_statistical_report, generate_manifest
 from bagel.evaluation.metrics import compute_metrics
@@ -32,8 +35,21 @@ ADAPTER_MAP: dict[str, type[BaseAdapter]] = {
     "swebench_multimodal": SWEBenchMultimodalAdapter,
     "bagel_json": SWEBenchAdapter,
     "bagel_jsonl": SWEBenchAdapter,
+    "realbench_jsonl": RealBenchAdapter,
+    "devbench_json": DevBenchAdapter,
     "terminal_bench": TerminalBenchAdapter,
-    "webarena_json": SWEBenchAdapter,
+    "webarena_json": WebArenaAdapter,
+    "diagnostic_jsonl": SWEBenchAdapter,
+}
+
+TASK_SOURCE_ADAPTER_MAP: dict[str, type[BaseAdapter]] = {
+    "realbench": RealBenchAdapter,
+    "devbench": DevBenchAdapter,
+    "swebench_multimodal": SWEBenchMultimodalAdapter,
+    "swebench_live": SWEBenchLiveAdapter,
+    "webarena": WebArenaAdapter,
+    "terminal_bench": TerminalBenchAdapter,
+    "swebench_lite_jsonl": SWEBenchAdapter,
     "diagnostic_jsonl": SWEBenchAdapter,
 }
 
@@ -126,6 +142,22 @@ class BenchmarkRunner:
 
         return output_data
 
+    def _adapter_for_task(
+        self,
+        task: CodingTask,
+        default_adapter: BaseAdapter,
+        adapter_cache: dict[type[BaseAdapter], BaseAdapter],
+    ) -> BaseAdapter:
+        source = task.benchmark_source or ""
+        metadata = task.metadata if isinstance(task.metadata, dict) else {}
+        source = source or str(metadata.get("source", ""))
+        adapter_cls = TASK_SOURCE_ADAPTER_MAP.get(source)
+        if adapter_cls is None:
+            return default_adapter
+        if adapter_cls not in adapter_cache:
+            adapter_cache[adapter_cls] = adapter_cls()
+        return adapter_cache[adapter_cls]
+
     def _run_agent_tasks(
         self,
         agent_config: AgentConfig,
@@ -136,14 +168,16 @@ class BenchmarkRunner:
     ) -> list[TaskResult]:
         """Run all tasks for a single agent configuration."""
         results: list[TaskResult] = []
+        adapter_cache: dict[type[BaseAdapter], BaseAdapter] = {type(adapter): adapter}
 
         for task in tasks:
             run_dir = suite_dir / "runs" / f"{agent_config.kind}" / task.task_id
             run_dir.mkdir(parents=True, exist_ok=True)
+            task_adapter = self._adapter_for_task(task, adapter, adapter_cache)
 
             started = time.time()
             try:
-                workspace = adapter.setup_workspace(task, run_dir)
+                workspace = task_adapter.setup_workspace(task, run_dir)
                 # If runtime_factory provided, use it for actual execution
                 if runtime_factory:
                     runtime = runtime_factory()
@@ -153,7 +187,7 @@ class BenchmarkRunner:
                     metrics = result.metrics
                 else:
                     # Dry-run mode: just test extraction without actual agent execution
-                    extract = adapter.extract_result(workspace, task)
+                    extract = task_adapter.extract_result(workspace, task)
                     success = extract.get("resolved", False)
                     patch = extract.get("patch", "")
                     metrics = extract.get("metrics", {})

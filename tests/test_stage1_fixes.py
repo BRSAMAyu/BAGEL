@@ -133,7 +133,7 @@ def test_model_capability_suspected_detected():
 
     It must be False otherwise (including on success).
     """
-    from bagel.config.loader import BagelConfig
+    from bagel.config.loader import BagelConfig, ModelRoleConfig
     from bagel.schemas.task import CodingTask
     from bagel.runtime import BagelRuntime
 
@@ -200,6 +200,49 @@ def test_model_capability_suspected_detected():
         and metrics_low_probe["valid_probe_rate"] > 0.5
     )
     assert result4 is False
+
+
+def test_model_capability_pressure_changes_runtime_routing(tmp_path: Path):
+    """Capability pressure is not just a final metric flag; it upgrades repair routing."""
+    from bagel.config.loader import BagelConfig, ModelRoleConfig
+    from bagel.graph.fig_store import FIGStore
+    from bagel.repo.workspace import Workspace
+    from bagel.runtime import BagelRuntime
+    from bagel.schemas.task import CodingTask
+
+    config = BagelConfig()
+    config.runtime.max_iterations = 10
+    config.models["executor"] = ModelRoleConfig(provider="mock", enabled=True, model="fast-model")
+    config.models["adversarial_auditor"] = ModelRoleConfig(provider="mock", enabled=True, model="strong-model")
+    runtime = BagelRuntime(config=config)
+    workspace = Workspace(
+        root=tmp_path,
+        run_dir=tmp_path,
+        snapshots_dir=tmp_path,
+        logs_dir=tmp_path,
+        shadow_graphs_dir=tmp_path,
+        sandbox_logs_dir=tmp_path,
+        probe_logs_dir=tmp_path,
+        artifacts_dir=tmp_path,
+        graph_snapshots_dir=tmp_path,
+        prompts_dir=tmp_path,
+        model_outputs_dir=tmp_path,
+        initial_commit="HEAD",
+    )
+    task = CodingTask(
+        task_id="capability_pressure",
+        name="capability pressure",
+        repo_path=tmp_path,
+        test_command="python -m pytest -q",
+        description="fix ordinary helper",
+        target_files=["src/helper.py"],
+    )
+    metrics = {"iterations": 7, "wasted_retry_ratio": 0.9, "valid_probe_rate": 0.8}
+
+    selected = runtime._route_model_config("executor", task, workspace, None, FIGStore(), "run", "repair", metrics)
+
+    assert selected.model == "strong-model"
+    assert runtime.model_router.log.decisions[-1]["tier"] == "strong"
 
 
 def test_model_capability_suspected_in_metrics_output(tmp_path: Path):

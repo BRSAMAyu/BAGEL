@@ -52,6 +52,16 @@ class TestRepoBrainIndexing:
         assert result["total_symbols"] > 0
         assert result["elapsed_seconds"] > 0
 
+    def test_full_rebuild_drops_deleted_files(self, sample_project):
+        brain = RepoBrain(sample_project)
+        brain.build_full_index()
+        assert "src/models.py" in brain.files
+        (sample_project / "src" / "models.py").unlink()
+
+        brain.build_full_index()
+
+        assert "src/models.py" not in brain.files
+
     def test_files_indexed(self, sample_project):
         brain = RepoBrain(sample_project)
         brain.build_full_index()
@@ -176,6 +186,17 @@ class TestRepoBrainIncremental:
         (sample_project / "src" / "models.py").unlink()
         brain.incremental_update()
         assert "src/models.py" not in brain.files
+
+    def test_incremental_unknown_language_removes_old_entry(self, sample_project):
+        brain = RepoBrain(sample_project)
+        brain.build_full_index()
+        assert "src/utils.py" in brain.files
+        (sample_project / "src" / "utils.py").rename(sample_project / "src" / "utils.txt")
+
+        brain.incremental_update(changed_files=["src/utils.py", "src/utils.txt"])
+
+        assert "src/utils.py" not in brain.files
+        assert "src/utils.txt" not in brain.files
 
 
 class TestRepoBrainSerialization:

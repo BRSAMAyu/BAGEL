@@ -1,9 +1,13 @@
 """Tests for Wave 5D: Model Router and Cost Guard."""
 from __future__ import annotations
 
-from bagel.config.loader import BagelConfig
+from bagel.config.loader import BagelConfig, ModelRoleConfig
+from bagel.graph.fig_store import FIGStore
 from bagel.models.router import HIGH_RISK_PATTERNS, ModelRouter, TaskAnalysis
 from bagel.performance.cost_guard import CostAction, CostGuard
+from bagel.repo.workspace import Workspace
+from bagel.runtime import BagelRuntime
+from bagel.schemas.task import CodingTask
 
 
 # --- TaskAnalysis risk scoring ---
@@ -100,6 +104,40 @@ def test_router_hard_rule_not_triggered():
     )
     decision = router.route(analysis)
     assert decision.tier != "strong" or decision.risk_score < 1.0
+
+
+def test_runtime_model_router_enters_model_config_path(tmp_path):
+    cfg = BagelConfig()
+    cfg.models["executor"] = ModelRoleConfig(provider="mock", enabled=True, model="fast-model")
+    cfg.models["adversarial_auditor"] = ModelRoleConfig(provider="mock", enabled=True, model="strong-model")
+    runtime = BagelRuntime(cfg)
+    workspace = Workspace(
+        root=tmp_path,
+        run_dir=tmp_path,
+        snapshots_dir=tmp_path,
+        logs_dir=tmp_path,
+        shadow_graphs_dir=tmp_path,
+        sandbox_logs_dir=tmp_path,
+        probe_logs_dir=tmp_path,
+        artifacts_dir=tmp_path,
+        graph_snapshots_dir=tmp_path,
+        prompts_dir=tmp_path,
+        model_outputs_dir=tmp_path,
+        initial_commit="HEAD",
+    )
+    task = CodingTask(
+        task_id="route_auth",
+        name="route auth",
+        repo_path=tmp_path,
+        test_command="python -m pytest -q",
+        description="fix authentication token bypass",
+        target_files=["src/auth.py"],
+    )
+
+    selected = runtime._route_model_config("executor", task, workspace, None, FIGStore(), "run", "initial", {})
+
+    assert selected.model == "strong-model"
+    assert runtime.model_router.log.decisions[-1]["tier"] == "strong"
 
 
 # --- CostGuard ---

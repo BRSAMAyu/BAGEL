@@ -9,8 +9,12 @@ from bagel.cli.tui.screens.plan_screen import PlanScreen
 from bagel.cli.tui.screens.graph_screen import GraphScreen
 from bagel.cli.tui.screens.test_results import ResultsScreen
 from bagel.cli.tui.screens.evidence_screen import EvidenceScreen
+from bagel.cli.tui.screens.approval_screen import ApprovalScreen
+from bagel.cli.tui.screens.command_palette import CommandPaletteScreen
 from bagel.cli.tui.screens.cost_screen import CostScreen
+from bagel.cli.tui.screens.diff_screen import DiffScreen
 from bagel.cli.tui.screens.review_screen import ReviewScreen
+from bagel.cli.tui.app import BagelTUIApp
 
 
 # ---------------------------------------------------------------------------
@@ -227,3 +231,28 @@ class TestReviewScreenUnit:
         widgets = screen._review_widgets()
         # verdict + stats header + 2 stat lines = 4
         assert len(widgets) == 4
+
+
+class TestTUIScreenRegistration:
+    def test_all_product_screens_registered(self):
+        expected = {
+            "plan": PlanScreen,
+            "graph": GraphScreen,
+            "tests": ResultsScreen,
+            "evidence": EvidenceScreen,
+            "cost": CostScreen,
+            "review": ReviewScreen,
+            "diff": DiffScreen,
+            "palette": CommandPaletteScreen,
+            "approval": ApprovalScreen,
+        }
+        for name, cls in expected.items():
+            assert BagelTUIApp.SCREENS[name] is cls
+
+    def test_diff_screen_instantiation(self):
+        screen = DiffScreen()
+        assert screen is not None
+
+    def test_palette_and_approval_instantiation(self):
+        assert CommandPaletteScreen() is not None
+        assert ApprovalScreen() is not None

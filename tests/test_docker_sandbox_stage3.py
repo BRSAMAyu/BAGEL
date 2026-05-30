@@ -17,6 +17,9 @@ class TestDockerSandboxArgv:
         assert argv[0] == "docker"
         assert argv[1] == "run"
         assert "--rm" in argv
+        assert argv[-2:] == ["echo", "hello"]
+        assert "/bin/sh" not in argv
+        assert "-c" not in argv
 
     def test_network_none_in_safe_mode(self, tmp_path):
         sandbox = DockerSandbox(mode="safe")

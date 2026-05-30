@@ -76,6 +76,17 @@ class TestTaskDAG:
         violations = dag.validate_invariants()
         assert len(violations) == 0
 
+    def test_budget_annotations_are_allowed_without_limit(self):
+        dag = TaskDAG()
+        dag.add_task(TaskNode(id="a", phase_id="p", name="a", budget_tokens=1000))
+        assert dag.validate_invariants() == []
+
+    def test_budget_limit_blocks_oversized_pending_work(self):
+        dag = TaskDAG(max_pending_budget_tokens=500)
+        dag.add_task(TaskNode(id="a", phase_id="p", name="a", budget_tokens=800))
+        violations = dag.validate_invariants()
+        assert any("exceeds limit" in v for v in violations)
+
     def test_topological_order(self):
         dag = self._make_dag()
         order = dag.topological_order()

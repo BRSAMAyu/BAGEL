@@ -9,6 +9,12 @@ from bagel.adapters.base_adapter import BaseAdapter
 from bagel.schemas.task import CodingTask
 
 
+_COPY_IGNORE = shutil.ignore_patterns(
+    ".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
+    ".ruff_cache", "runs", "node_modules", "swebench_repos", "ratty", ".DS_Store",
+)
+
+
 class RealBenchAdapter(BaseAdapter):
     """Adapter for RealBench: repo-level generation with UML alignment."""
 
@@ -21,7 +27,7 @@ class RealBenchAdapter(BaseAdapter):
         raw = metadata.get("raw", {})
 
         if task.repo_path.exists():
-            shutil.copytree(task.repo_path, workspace, dirs_exist_ok=True)
+            shutil.copytree(task.repo_path, workspace, dirs_exist_ok=True, ignore=_COPY_IGNORE)
         elif repo_url:
             try:
                 subprocess.run(
