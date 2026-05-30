@@ -1,0 +1,45 @@
+"""Bagel runtime package — agent-loop event stream and core runtime."""
+
+from bagel.runtime._runtime import BagelRuntime
+from bagel.runtime.events import (
+    BagelEvent,
+    BagelEventStream,
+    CheckpointWritten,
+    ContextCompacted,
+    EvidenceUpdated,
+    FallbackModelUsed,
+    ModelStreamDelta,
+    PermissionRequested,
+    PermissionResolved,
+    RecoveryAttempted,
+    RunFailed,
+    RunFinished,
+    RunStarted,
+    SafeRevisionTriggered,
+    ToolFinished,
+    ToolQueued,
+    ToolStarted,
+    TurnStarted,
+)
+
+__all__ = [
+    "BagelRuntime",
+    "BagelEvent",
+    "BagelEventStream",
+    "CheckpointWritten",
+    "ContextCompacted",
+    "EvidenceUpdated",
+    "FallbackModelUsed",
+    "ModelStreamDelta",
+    "PermissionRequested",
+    "PermissionResolved",
+    "RecoveryAttempted",
+    "RunFailed",
+    "RunFinished",
+    "RunStarted",
+    "SafeRevisionTriggered",
+    "ToolFinished",
+    "ToolQueued",
+    "ToolStarted",
+    "TurnStarted",
+]
