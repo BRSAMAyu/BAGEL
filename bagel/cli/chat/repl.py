@@ -348,25 +348,23 @@ class REPLChatApp:
         if not fig:
             self.console.print("[yellow]No shadow audit data available for the current session.[/yellow]")
             return ""
-        
-        matrix = self.runtime.evidence_builder.build_matrix(fig)
-        cells_dict = {}
-        for bid, cell in matrix.cells.items():
-            cells_dict[bid] = {
-                "contradiction": cell.contradiction,
-                "survival": cell.survival,
-                "net": cell.contradiction - cell.survival,
-                "status": cell.status.value if hasattr(cell.status, "value") else str(cell.status),
-            }
-        
-        matrix_dict = {
-            "cells": cells_dict,
-            "entropy": matrix.entropy,
-            "decision": matrix.decision.value if hasattr(matrix.decision, "value") else str(matrix.decision),
-        }
-        
-        table = EvidenceTableRenderer().render(matrix_dict)
-        self.console.print(table)
+
+        # Show FIG belief summary as a safe fallback — the full evidence
+        # matrix requires an active shadow graph and feedback node which are
+        # not readily available at display time.
+        beliefs = fig.active_beliefs() if hasattr(fig, "active_beliefs") else []
+        if beliefs:
+            self.console.print(f"[cyan]FIG belief summary:[/cyan] {len(beliefs)} active belief(s)")
+            for b in beliefs:
+                card = BeliefCardRenderer().render(b.model_dump(mode="json"))
+                self.console.print(card)
+        else:
+            self.console.print("[dim]No active beliefs in current FIG.[/dim]")
+
+        self.console.print(
+            "[dim]Full evidence matrix requires active shadow graph and feedback data. "
+            "Use /beliefs for detailed belief inspection.[/dim]"
+        )
         return ""
 
     def _display_probes_list(self) -> str:

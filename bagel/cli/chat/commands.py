@@ -40,7 +40,7 @@ def setup_default_commands(registry: SlashCommandRegistry, app_instance: Any = N
     registry.register("/clear", "Clear chat screen history", lambda _: "\n" * 50 + "=== Screen Cleared ===")
     
     # 3. Session & Compaction
-    registry.register("/compact", "Compress session conversation history context", lambda _: "Compacting past context history completed.")
+    registry.register("/compact", "Compress session conversation history context", lambda _: "Context compaction is not yet implemented. Track progress at Phase 2.")
     registry.register("/undo", "Undo last applied file editing patch action", lambda _: app_instance._undo_last_action() if app_instance else "No active application session connected.")
     registry.register("/redo", "Redo last undone file editing patch action", lambda _: app_instance._redo_last_action() if app_instance else "No active application session connected.")
     
