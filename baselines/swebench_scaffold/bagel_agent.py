@@ -1,13 +1,13 @@
 import logging
 import re
 import yaml
+from enum import Enum
 from pathlib import Path
 from typing import Dict, Any, List
 
 from minisweagent.agents.default import DefaultAgent, AgentConfig
 from minisweagent import Environment, Model
 
-# Import core BAGEL library structures
 from bagel.graph.fig_store import FIGStore
 from bagel.graph.snapshots import freeze_graph
 from bagel.graph.shadow_projector import ShadowGraphProjector
@@ -18,6 +18,13 @@ from bagel.arbiter.bnf import check_bnf_compliance
 from bagel.schemas.belief import BeliefCommit, BeliefIdentity
 from bagel.schemas.action import ActionProposal
 from bagel.schemas.feedback import FeedbackNode
+
+
+class BeliefExtractionStatus(Enum):
+    ok = "ok"
+    missing = "missing"
+    invalid = "invalid"
+    model_extraction_failed = "model_extraction_failed"
 
 class BAGELAgent(DefaultAgent):
     """
@@ -32,6 +39,9 @@ class BAGELAgent(DefaultAgent):
         self.revision_checker = SafeRevisionChecker()
         self.matrix_builder = EvidenceMatrixBuilder()
         self.last_action_id = None
+        self.belief_extraction_stats: dict[str, int] = {
+            s.value: 0 for s in BeliefExtractionStatus
+        }
         self.logger = logging.getLogger("bagel.baselines.swebench_scaffold.bagel_agent")
         
         # Directory to freeze graph snapshots
@@ -67,12 +77,15 @@ class BAGELAgent(DefaultAgent):
         raw_text = message.get("content", "")
         
         # 1. Pre-Action Phase: BeliefCommit extraction & Nominal registration
-        belief_commit = self._extract_belief_commit(raw_text)
+        belief_commit, extraction_status = self._extract_belief_commit(raw_text)
+        self.belief_extraction_stats[extraction_status.value] += 1
         belief_id = None
         if belief_commit:
             self.fig.add_belief(belief_commit)
             belief_id = belief_commit.belief_id
             self.logger.info(f"Registered nominal belief in FIG: {belief_id} -> {belief_commit.claim}")
+        else:
+            self.logger.info(f"Belief extraction {extraction_status.value}: proceeding without belief node.")
 
         # Link each parsed action to the active belief
         action_nodes = []
@@ -126,18 +139,18 @@ class BAGELAgent(DefaultAgent):
 
         return observation_messages
 
-    def _extract_belief_commit(self, text: str) -> BeliefCommit | None:
+    def _extract_belief_commit(self, text: str) -> tuple[BeliefCommit | None, BeliefExtractionStatus]:
         """
-        Parses structured YAML block from model output. If parsing fails,
-        performs an explicit extraction query to the model to guarantee 100% structural tracking.
+        Parses structured YAML block from model output. Returns (belief, status).
+        On failure, returns (None, status) — never fabricates a belief.
         """
         match = re.search(r"```yaml\s*belief_commit:(.*?)```", text, re.DOTALL)
         raw_yaml = None
         if match:
             raw_yaml = "belief_commit:" + match.group(1)
         else:
-            # Fallback: Query the model specifically to parse/extract the belief from CoT thought
-            self.logger.info("Structural belief block not found in raw text. Querying extraction parser.")
+            # Query the model to extract belief from reasoning text
+            self.logger.info("Structural belief block not found. Querying extraction parser.")
             extraction_prompt = (
                 "You are a structured parser. Read the following reasoning logs and extract the primary "
                 "coding belief or hypothesis. Output valid YAML in this format:\n"
@@ -154,39 +167,37 @@ class BAGELAgent(DefaultAgent):
                 fallback_match = re.search(r"belief_commit:(.*)", text_response, re.DOTALL)
                 if fallback_match:
                     raw_yaml = "belief_commit:" + fallback_match.group(1)
+                else:
+                    self.logger.warning("Model extraction produced no parseable belief_commit.")
+                    return None, BeliefExtractionStatus.model_extraction_failed
             except Exception as query_err:
                 self.logger.warning(f"Failed to query extraction fallback: {query_err}")
+                return None, BeliefExtractionStatus.model_extraction_failed
 
         if raw_yaml:
             try:
                 data = yaml.safe_load(raw_yaml).get("belief_commit", {})
+                claim = data.get("claim")
+                if not claim or not isinstance(claim, str) or len(claim.strip()) < 5:
+                    self.logger.warning(f"Extracted belief claim is empty or trivial: {claim}")
+                    return None, BeliefExtractionStatus.invalid
+
                 identity = BeliefIdentity(
                     target_object=data.get("target_object", "workspace"),
                     causal_role=data.get("causal_role", "bug_localization"),
                     supported_action_fingerprint="intent_fingerprint"
                 )
-                
+
                 belief = BeliefCommit(
                     identity=identity,
-                    claim=data.get("claim", "Implicit hypothesis"),
+                    claim=claim,
                     evidence_refs=[],
                     falsification_condition=data.get("falsification_condition", "test_failure"),
                     lifecycle_state="nominal"
                 )
-                return belief
+                return belief, BeliefExtractionStatus.ok
             except Exception as e:
                 self.logger.warning(f"Failed to parse YAML BeliefCommit: {e}")
-                
-        # Heuristic fallback if all fails
-        identity = BeliefIdentity(
-            target_object="workspace",
-            causal_role="bug_localization",
-            supported_action_fingerprint="heuristic_fingerprint"
-        )
-        return BeliefCommit(
-            identity=identity,
-            claim="Heuristic fallback hypothesis",
-            evidence_refs=[],
-            falsification_condition="test_failure",
-            lifecycle_state="nominal"
-        )
+                return None, BeliefExtractionStatus.invalid
+
+        return None, BeliefExtractionStatus.missing

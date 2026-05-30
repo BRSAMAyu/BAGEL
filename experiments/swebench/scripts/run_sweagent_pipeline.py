@@ -17,9 +17,9 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[3]))
 sys.path.append(str(Path(__file__).resolve().parents[3] / "baselines" / "swebench_scaffold" / "mini-swe-agent-repo" / "src"))
 
-from minisweagent import Environment, Model
 from minisweagent.environments import get_environment
 from minisweagent.models import get_model
+from minisweagent.run.benchmarks.swebench import get_swebench_docker_image_name
 from baselines.swebench_scaffold.bagel_agent import BAGELAgent
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -58,44 +58,67 @@ def run_evaluation(instances_path: str, model_name: str, config_path: str, outpu
     for idx, inst in enumerate(instances):
         inst_id = inst.get("instance_id")
         logger.info(f"[{idx+1}/{len(instances)}] Launching SUT sandbox for task: {inst_id}")
-        
-        # Configure Docker environment using the instance's pre-built image
+
+        # Use official Docker image resolver for correct per-instance images
+        image_name = get_swebench_docker_image_name(inst)
+
         env_config = {
             "environment_class": "docker",
-            "image": f"swebench/swebench-eval-{inst.get('repo')}:latest",
-            "cwd": "/workspace"
+            "image": image_name,
+            "cwd": "/workspace",
         }
-        
+
+        exit_status = "unknown"
+        patch_text = ""
+        error_msg = ""
+        cost = 0.0
+        tokens = 0
+
         try:
             # 1. Initialize real model and sandboxed environment
-            model = get_model(model_config)
-            env = get_environment(env_config, default_type="docker")
-            
+            model = get_model(config=model_config)
+            env = get_environment(env_config)
+
             # 2. Run real BAGEL Agent
             agent = BAGELAgent(model, env, **agent_config)
             result = agent.run(task=inst.get("problem_statement", ""))
-            
+            exit_status = result.get("exit_status", "completed")
+
             # 3. Extract standard unified git diff patch
             diff_res = env.execute({"command": "git diff"})
             patch_text = diff_res.get("output", "")
-            
-            # 4. Append standard JSONL output
-            pred_line = {
-                "instance_id": inst_id,
-                "model_patch": patch_text,
-                "model_name_or_path": f"bagel-{model_name}"
-            }
-            
-            with open(output_path, "a") as out_f:
-                out_f.write(json.dumps(pred_line) + "\n")
-                
-            logger.info(f"Task {inst_id} successfully evaluated. Patch written to {output_path}")
-            
+
+            # Collect cost/token stats from model
+            cost = getattr(model, "_cost", 0.0)
+            tokens = getattr(model, "_n_calls", 0)
+
             # Cleanup sandbox
-            env.cleanup()
-            
+            try:
+                env.cleanup()
+            except Exception:
+                pass
+
         except Exception as e:
+            exit_status = type(e).__name__
+            error_msg = str(e)
             logger.error(f"Failed task evaluation on {inst_id}: {e}")
+
+        # 4. Append standard JSONL output — always write, even on failure
+        pred_line = {
+            "instance_id": inst_id,
+            "model_patch": patch_text,
+            "model_name_or_path": f"bagel-{model_name}",
+            "exit_status": exit_status,
+            "cost": cost,
+            "tokens": tokens,
+        }
+        if error_msg:
+            pred_line["error"] = error_msg[:500]
+
+        with open(output_path, "a") as out_f:
+            out_f.write(json.dumps(pred_line) + "\n")
+
+        logger.info(f"Task {inst_id}: status={exit_status}, cost=${cost:.4f}")
             
     # 5. Programmatically trigger the official Docker harness evaluation
     logger.info("Batch execution completed. Spawning official Docker evaluation harness.")
