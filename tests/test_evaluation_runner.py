@@ -84,3 +84,30 @@ def test_run_bridge_tasks(tmp_path):
     assert report.traces[0]["task_id"] == task1.task_id
     assert report.traces[0]["success"] is True
     assert (tmp_path / "bridge_report.json").exists()
+
+
+def test_workspace_cleanup_is_scoped_to_completed_result(tmp_path):
+    runner = ExperimentRunner()
+
+    completed = tmp_path / "run_completed"
+    active = tmp_path / "run_active"
+    for run_dir in (completed, active):
+        (run_dir / "workspace").mkdir(parents=True)
+        (run_dir / "shadow_worktrees").mkdir(parents=True)
+        (run_dir / "report.md").write_text("report", encoding="utf-8")
+
+    result = TaskResult(
+        run_id="run_completed",
+        task_id="task",
+        success=True,
+        final_patch="",
+        metrics={"baseline_kind": "bagel_full"},
+        report_path=str(completed / "report.md"),
+    )
+
+    runner._clean_result_workspace(result)
+
+    assert not (completed / "workspace").exists()
+    assert not (completed / "shadow_worktrees").exists()
+    assert (active / "workspace").exists()
+    assert (active / "shadow_worktrees").exists()

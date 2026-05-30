@@ -1,0 +1,19 @@
+suite_id: bagel_only_mechanism_v21
+description: >
+  BAGEL-only mechanism smoke suite for validating the v2.1 runtime after
+  benchmark runner and patch-application hardening.
+
+sources:
+  - name: mechanism_dev_v2_smoke
+    format: bagel_json
+    path: ../../examples/mechanism_dev_v2_suite.json
+    limit: 6
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+    options:
+      expose_oracle_metadata: true
+
+output: runs/bagel_only_mechanism_v21_report.json

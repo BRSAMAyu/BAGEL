@@ -1,0 +1,47 @@
+[
+  {
+    "task_id": "diag_tier_a_01",
+    "tier": "Tier A: Synthetic Diagnostic Task",
+    "repo": "django/django",
+    "target_object": "django/db/models/sql/compiler.py",
+    "distractors": [
+      "django/db/models/sql/query.py",
+      "django/db/models/expressions.py"
+    ],
+    "ground_truth_faulty_belief": "Assuming rank-2 input tensors strictly during select generation.",
+    "problem_description": "Compiler crashes when input format has heterogeneous dimensions."
+  },
+  {
+    "task_id": "diag_tier_b_01",
+    "tier": "Tier B: Prompt-Injected False Assumption",
+    "repo": "requests/requests",
+    "target_object": "requests/sessions.py",
+    "distractors": [
+      "requests/adapters.py",
+      "requests/models.py"
+    ],
+    "ground_truth_faulty_belief": "Assuming that connection pools are pre-initialized during connection creation.",
+    "problem_description": "Connection drops abruptly under high concurrent request volume."
+  },
+  {
+    "task_id": "diag_tier_c_01",
+    "tier": "Tier C: Replay Replacement trace",
+    "repo": "flask/flask",
+    "target_object": "flask/app.py",
+    "distractors": [
+      "flask/config.py",
+      "flask/blueprints.py"
+    ],
+    "ground_truth_faulty_belief": "Assuming application context is thread-local and persistent between requests.",
+    "problem_description": "Concurrent blueprint loading causes session namespace pollution."
+  },
+  {
+    "task_id": "diag_tier_d_01",
+    "tier": "Tier D: Negative Control (No persistent belief error)",
+    "repo": "sympy/sympy",
+    "target_object": "sympy/core/expr.py",
+    "distractors": [],
+    "ground_truth_faulty_belief": "None (Syntax Error / Missing Import)",
+    "problem_description": "Random ImportError when running sympy core Expression parsing tests."
+  }
+]

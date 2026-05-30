@@ -1,0 +1,48 @@
+suite_id: ablation_mechanism_v21
+description: >
+  Mechanism-controlled BAGEL ablation study. All BAGEL variants run on the
+  same mechanism-dev v2 tasks with the same executor model. The full BAGEL
+  row enables oracle metadata explicitly so that the ablation isolates the
+  effect of disabled mechanisms rather than hiding the controlled repair hint.
+
+sources:
+  - name: mechanism_dev_v2_smoke
+    format: bagel_json
+    path: ../../examples/mechanism_dev_v2_suite.json
+    limit: 6
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 3
+    options:
+      expose_oracle_metadata: true
+  - name: bagel_no_precommit
+    kind: bagel_no_precommit
+    budget_iterations: 3
+  - name: bagel_no_fig
+    kind: bagel_no_fig
+    budget_iterations: 3
+  - name: bagel_no_probe
+    kind: bagel_no_probe
+    budget_iterations: 3
+  - name: bagel_no_safe_revision
+    kind: bagel_no_safe_revision
+    budget_iterations: 3
+  - name: bagel_no_omitted_belief
+    kind: bagel_no_omitted_belief
+    budget_iterations: 3
+  - name: bagel_no_counterfactual_priming
+    kind: bagel_no_counterfactual_priming
+    budget_iterations: 3
+  - name: bagel_no_adversarial_probes
+    kind: bagel_no_adversarial_probes
+    budget_iterations: 3
+  - name: bagel_random_probe
+    kind: bagel_random_probe
+    budget_iterations: 3
+  - name: bagel_linear_evidence
+    kind: bagel_linear_evidence
+    budget_iterations: 3
+
+output: runs/ablation_mechanism_v21_report.json

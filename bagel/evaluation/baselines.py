@@ -137,6 +137,19 @@ Review this patch and respond with JSON.
 _MAX_REFLECTION_TOKENS = 200
 _MAX_REFLECTIONS = 5
 
+_ORACLE_METADATA_KEYS = frozenset(
+    {
+        "repair_patch",
+        "baseline_naive_patch",
+        "best_of_n_candidate_patches",
+        "ablation_oracle_denied_for",
+        "expected_faulty_belief",
+        "expected_faulty_belief_id",
+        "expected_probe_type",
+        "controlled_mechanism_dev",
+    }
+)
+
 
 class BaselineRunner:
     """Runs baseline agents with genuinely distinct behavior."""
@@ -184,9 +197,12 @@ class BaselineRunner:
     def run(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
         if agent.kind == "bagel_full":
             from bagel.runtime import BagelRuntime
-            result = BagelRuntime(self.config).run_task(task)
+            run_task = task if agent.options.get("expose_oracle_metadata") else self._strip_oracle_metadata(task)
+            result = BagelRuntime(self.config).run_task(run_task)
             if "baseline_kind" not in result.metrics:
                 result.metrics["baseline_kind"] = agent.kind
+            if "oracle_metadata_hidden" in run_task.metadata:
+                result.metrics["oracle_metadata_hidden"] = True
             return result
 
         if agent.kind in {"best_of_n", "best_of_n_verifier"}:
@@ -1057,6 +1073,23 @@ class BaselineRunner:
         else:
             metadata.pop("repair_patch", None)
         metadata["bagel_repair_patch_hidden_from_baseline"] = bool(repair_patch)
+        return task.model_copy(update={"metadata": metadata})
+
+    @staticmethod
+    def _strip_oracle_metadata(task: CodingTask) -> CodingTask:
+        """Return a task whose model/runtime cannot consume answer metadata.
+
+        Mechanism-development suites intentionally carry expected beliefs,
+        probe labels, oracle repair patches, and naive-control patches for
+        controlled internal validation.  Those fields are not legitimate inputs
+        for head-to-head agent comparisons, including BAGEL itself.
+        """
+        metadata = dict(task.metadata)
+        removed = sorted(k for k in _ORACLE_METADATA_KEYS if k in metadata)
+        for key in removed:
+            metadata.pop(key, None)
+        if removed:
+            metadata["oracle_metadata_hidden"] = removed
         return task.model_copy(update={"metadata": metadata})
 
     def _finalize_result(

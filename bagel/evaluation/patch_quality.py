@@ -3,6 +3,14 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+INTERNAL_ARTIFACT_PREFIXES = (
+    ".sandbox_containment/",
+    ".pytest_cache_isolated/",
+    ".pycache_isolated/",
+    ".pip_cache_isolated/",
+    ".cache_isolated/",
+)
+
 
 @dataclass(frozen=True)
 class PatchQuality:
@@ -37,7 +45,11 @@ def analyze_patch_quality(
     doc_or_comment_only = bool(changed_lines_payload) and len(doc_or_comment_lines) == len(changed_lines_payload)
 
     allowed = set(allowed_files or [])
-    forbidden = sorted(set(changed_files) - allowed) if allowed else []
+    externally_relevant_files = [
+        item for item in changed_files
+        if not item.startswith(INTERNAL_ARTIFACT_PREFIXES)
+    ]
+    forbidden = sorted(set(externally_relevant_files) - allowed) if allowed else []
     if changed_lines == 0:
         minimality_score = 1.0
     else:

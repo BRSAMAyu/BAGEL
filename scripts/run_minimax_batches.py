@@ -156,8 +156,8 @@ def main() -> None:
     parser.add_argument("--disk-limit-mb", type=int, default=20_000)
     args = parser.parse_args()
 
-    if args.concurrency < 1 or args.concurrency > 5:
-        raise SystemExit("--concurrency must be between 1 and 5")
+    if args.concurrency < 1 or args.concurrency > 6:
+        raise SystemExit("--concurrency must be between 1 and 6")
     required_env = _required_env_name(args.model_config)
     if not os.environ.get(required_env):
         raise SystemExit(f"{required_env} is required")

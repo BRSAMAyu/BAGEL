@@ -22,3 +22,15 @@ def test_final_diff_falls_back_on_invalid_base_ref(tmp_path: Path) -> None:
     diff = WorkspaceManager(tmp_path / "runs").final_diff(workspace.root, base_ref="does-not-exist")
 
     assert "value = 2" in diff
+
+
+def test_workspace_gitignore_excludes_sandbox_artifacts(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "file.py").write_text("value = 1\n", encoding="utf-8")
+
+    workspace = WorkspaceManager(tmp_path / "runs").prepare(repo, "run_1")
+    gitignore = (workspace.root / ".gitignore").read_text(encoding="utf-8")
+
+    assert ".sandbox_containment/" in gitignore
+    assert ".pip_cache_isolated/" in gitignore

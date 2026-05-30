@@ -1,0 +1,69 @@
+# BAGEL 13 Ablation Study Hyperparameter Matrix
+# Each section represents the precise runtime parameters used to disable a core theoretical component.
+
+bagel_full:
+  enable_fig: true
+  enable_bnf_check: true
+  enable_proxy_intervention: true
+  enable_fidelity_gate: true
+  topology_weighted_shift: true
+  threshold_gated_fusion: true
+  enable_probe_engine: true
+  enable_safe_revision: true
+  enable_delayed_bridge: true
+  enable_necessity_extraction: true
+  enable_counterfactual_priming: true
+  evidence_fusion_mode: "threshold_gated"
+  theta_attribution: 0.65
+
+no_fig:
+  enable_fig: false # Disables the entire graph-tracking layer, fallbacks to raw ReAct observations
+
+no_belief_precommit:
+  enable_fig: true
+  enable_bnf_check: true
+  belief_commit_at_step: false # Bypasses nominal precommit hypothesis
+
+no_bnf:
+  enable_fig: true
+  enable_bnf_check: false # Disables BNF structural checks, allowing multi-role/unbounded beliefs
+
+no_intervention_contract:
+  enable_fig: true
+  enable_proxy_intervention: false # Allows unconstrained prompt changes during belief mutations
+
+no_fidelity_gate:
+  enable_fig: true
+  enable_fidelity_gate: false # Accepts all proxy interventions as high-confidence evidence
+
+unweighted_shift:
+  enable_fig: true
+  topology_weighted_shift: false # Replaces topology-aware metrics with equal-weight Jaccard J(Y_t, Y_t_prime)
+
+no_threshold_gating:
+  enable_fig: true
+  threshold_gated_fusion: false # Employs lexsort ranking, leaving boundaries highly sensitive to noise
+
+no_probe:
+  enable_fig: true
+  enable_probe_engine: false # Disables active discriminative/exploratory probing
+
+no_safe_revision:
+  enable_fig: true
+  enable_safe_revision: false # Bypasses all CascadeRisk checks, immediately committing revised beliefs
+
+no_delayed_bridge:
+  enable_fig: true
+  enable_delayed_bridge: false # Ignores temporal continuity markers for delayed compiler/pytest feedback
+
+no_omitted_belief:
+  enable_fig: true
+  enable_necessity_extraction: false # Disables dynamic retrieval of omitted belief nodes (ExtractNecessity)
+
+no_counterfactual_priming:
+  enable_fig: true
+  enable_counterfactual_priming: false # Disables structural alternative guidance in prompt regeneration
+
+linear_evidence:
+  enable_fig: true
+  evidence_fusion_mode: "linear" # Swaps gated fusion for standard linear accumulation

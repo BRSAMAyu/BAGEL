@@ -74,6 +74,59 @@ def extract_patch(raw_output: str) -> ExtractedPatch:
     return ExtractedPatch("", "empty", 0.0)
 
 
+def normalize_patch_paths(diff_text: str, workspace: Path) -> str:
+    """Normalize workspace-local absolute paths in unified diffs.
+
+    Some providers emit patches with headers such as ``--- /abs/ws/foo.py``.
+    That is a formatting error, not a semantic attempt to modify files outside
+    the run workspace.  Convert only paths that resolve under *workspace* into
+    canonical ``a/`` / ``b/`` diff paths.  Paths outside the workspace are left
+    unchanged so the sandbox validator can reject them.
+    """
+    if not diff_text.strip():
+        return diff_text
+
+    try:
+        ws = workspace.resolve()
+    except OSError:
+        return diff_text
+
+    def normalize_path_token(token: str, side: str) -> str:
+        if token == "/dev/null" or token.startswith(("a/", "b/")):
+            return token
+        path = Path(token)
+        if not path.is_absolute():
+            return token
+        try:
+            rel = path.resolve().relative_to(ws)
+        except (OSError, ValueError):
+            return token
+        return f"{side}/{rel.as_posix()}"
+
+    normalized: list[str] = []
+    for line in diff_text.splitlines():
+        if line.startswith("--- ") or line.startswith("+++ "):
+            prefix = line[:4]
+            rest = line[4:]
+            path_part, sep, suffix = rest.partition("\t")
+            side = "a" if prefix == "--- " else "b"
+            normalized.append(f"{prefix}{normalize_path_token(path_part, side)}{sep}{suffix}")
+            continue
+
+        if line.startswith("diff --git "):
+            parts = line.split()
+            if len(parts) >= 4:
+                left = normalize_path_token(parts[2], "a")
+                right = normalize_path_token(parts[3], "b")
+                normalized.append(" ".join([parts[0], parts[1], left, right, *parts[4:]]))
+                continue
+
+        normalized.append(line)
+
+    trailing = "\n" if diff_text.endswith("\n") else ""
+    return "\n".join(normalized) + trailing
+
+
 # ---------------------------------------------------------------------------
 # Strategy implementations
 # ---------------------------------------------------------------------------

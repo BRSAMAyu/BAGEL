@@ -167,6 +167,10 @@ class TestCommandValidation:
         # Should not raise
         sandbox._validate_command("python -m pytest")
 
+    def test_allows_pytest_verbose_capture_flags(self):
+        sandbox = LocalSandbox()
+        sandbox._validate_command("python -m pytest -xvs tests/test_sample.py")
+
     def test_allows_pytest(self):
         sandbox = LocalSandbox()
         sandbox._validate_command("pytest tests/")
@@ -306,3 +310,45 @@ class TestApplyPatchEdgeCases:
         assert result.exit_code == 1
         assert result.command == "git apply"
         assert result.cwd == str(tmp_path)
+
+    def test_already_applied_patch_is_success(self, tmp_path: Path):
+        sandbox = LocalSandbox()
+        (tmp_path / "target.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        sandbox.run_command("git init -q", tmp_path, timeout=10)
+        sandbox.run_command("git add target.py", tmp_path, timeout=10)
+        sandbox.run_command("git commit -q -m init", tmp_path, timeout=10)
+
+        patch = """--- a/target.py
++++ b/target.py
+@@ -1,2 +1,2 @@
+ def f():
+-    return 1
++    return 2
+"""
+        first = sandbox.apply_patch(patch, tmp_path)
+        second = sandbox.apply_patch(patch, tmp_path)
+
+        assert first.exit_code == 0
+        assert second.exit_code == 0
+        assert "return 2" in (tmp_path / "target.py").read_text(encoding="utf-8")
+
+    def test_workspace_absolute_patch_paths_are_normalized(self, tmp_path: Path):
+        sandbox = LocalSandbox()
+        target = tmp_path / "target.py"
+        target.write_text("def f():\n    return 1\n", encoding="utf-8")
+        sandbox.run_command("git init -q", tmp_path, timeout=10)
+        sandbox.run_command("git add target.py", tmp_path, timeout=10)
+        sandbox.run_command("git commit -q -m init", tmp_path, timeout=10)
+
+        patch = f"""diff --git {target} {target}
+--- {target}
++++ {target}
+@@ -1,2 +1,2 @@
+ def f():
+-    return 1
++    return 2
+"""
+        result = sandbox.apply_patch(patch, tmp_path)
+
+        assert result.exit_code == 0
+        assert "return 2" in target.read_text(encoding="utf-8")

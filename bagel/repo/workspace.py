@@ -511,7 +511,11 @@ class WorkspaceManager:
     def _ensure_git(self, workspace: Path) -> None:
         gitignore = workspace / ".gitignore"
         existing = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
-        required = "\n__pycache__/\n.pytest_cache/\n.pytest_cache_isolated/\n.pycache_isolated/\n.cache_isolated/\nruns/\nshadow_worktrees/\n*.pyc\n"
+        required = (
+            "\n__pycache__/\n.pytest_cache/\n.pytest_cache_isolated/\n"
+            ".pycache_isolated/\n.cache_isolated/\n.pip_cache_isolated/\n"
+            ".sandbox_containment/\nruns/\nshadow_worktrees/\n*.pyc\n"
+        )
         if "__pycache__/" not in existing:
             gitignore.write_text(existing.rstrip() + required, encoding="utf-8")
         if not (workspace / ".git").exists():

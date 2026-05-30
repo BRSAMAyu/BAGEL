@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any, Callable
@@ -21,6 +22,44 @@ from bagel.schemas.task import CodingTask
 
 
 TOOL_HISTORY_SUMMARY_THRESHOLD_CHARS = 80_000
+_LOCALIZATION_STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "after",
+    "before",
+    "bug",
+    "code",
+    "does",
+    "error",
+    "fail",
+    "failure",
+    "fix",
+    "for",
+    "from",
+    "function",
+    "issue",
+    "into",
+    "model",
+    "not",
+    "problem",
+    "python",
+    "return",
+    "should",
+    "task",
+    "test",
+    "tests",
+    "that",
+    "the",
+    "this",
+    "through",
+    "to",
+    "use",
+    "using",
+    "while",
+    "with",
+    "wrong",
+}
 
 
 class StepDecision(BaseModel):
@@ -68,20 +107,32 @@ class ToolAugmentedExecutor:
         memory = WorkingMemory()
         tool_map = {tool.name: tool for tool in tools}
         tools_desc = "\n".join(f"- {tool.name}: {tool.description}" for tool in tools)
+        effective_max_tool_calls = max_tool_calls + 2 if not task.target_files else max_tool_calls
+        if not task.target_files:
+            self._seed_no_target_context(task, workspace, context_manager, tool_map)
 
-        for _call_idx in range(max_tool_calls):
+        for _call_idx in range(effective_max_tool_calls):
             self._maybe_summarize_history(memory)
+            instruction = (
+                "Determine the next tool step. Return StepDecision JSON with thought, tool, and args. "
+                "Use str_replace and insert to edit files directly. Do not generate diff patches. "
+                "Call tool 'finish' with args {\"reason\": \"done\"} when all edits are complete."
+            )
+            if not task.target_files:
+                instruction = (
+                    "Determine the next tool step. Return StepDecision JSON with thought, tool, and args. "
+                    "This task has no target_files, so you must first use search_dir or find_file to choose "
+                    "a likely source file from the localization hints, then view the file before editing it. "
+                    "Use str_replace and insert to edit files directly. Do not generate diff patches. "
+                    "Do not call finish until you have inspected at least one candidate file and made a code edit."
+                )
             prompt = {
                 "task": task.model_dump(mode="json"),
                 "belief": belief.model_dump(mode="json"),
                 "tools_available": tools_desc,
                 "history": memory.format_history_for_model(),
                 "context": context_manager.get_context_for_model("patch_generation"),
-                "instruction": (
-                    "Determine the next tool step. Return StepDecision JSON with thought, tool, and args. "
-                    "Use str_replace and insert to edit files directly. Do not generate diff patches. "
-                    "Call tool 'finish' with args {\"reason\": \"done\"} when all edits are complete."
-                ),
+                "instruction": instruction,
             }
 
             try:
@@ -116,6 +167,69 @@ class ToolAugmentedExecutor:
                 context_manager.record_error({"message": output})
 
         return self._fallback_action(task, belief, workspace, "max tool calls exhausted")
+
+    def _seed_no_target_context(
+        self,
+        task: CodingTask,
+        workspace: Path,
+        context_manager: ContextManager,
+        tool_map: dict[str, Tool],
+    ) -> None:
+        """Seed localization hints when the task did not provide target files.
+
+        Many SWE-bench style tasks only provide a failing test and prose bug
+        description. In that case, the tool loop starts with no file anchors,
+        so we pre-compute lightweight repository search hints to avoid pushing
+        the executor straight into the deterministic fallback.
+        """
+        context_manager.record_finding("No target_files were provided; seeded localization from task prose.")
+
+        search_tool = tool_map.get("search_dir")
+        if search_tool is None:
+            return
+
+        search_terms = _extract_localization_terms(f"{task.description}\n{task.test_command}")
+        hit_count = 0
+        for term in search_terms:
+            if hit_count >= 4:
+                break
+            try:
+                result = search_tool.run(workspace, {"pattern": term})
+            except Exception:
+                continue
+            matches = result.metadata.get("matches") if isinstance(result.metadata, dict) else []
+            if not matches:
+                continue
+
+            top_files = [m["file"] for m in matches[:4] if isinstance(m, dict) and m.get("file")]
+            if not top_files:
+                continue
+
+            hit_count += 1
+            context_manager.record_finding(f"Search term '{term}' hits: " + ", ".join(top_files))
+
+        if hit_count > 0:
+            return
+
+        repo_map_tool = tool_map.get("repo_map")
+        if repo_map_tool is None:
+            return
+
+        try:
+            repo_map = repo_map_tool.run(workspace, {})
+        except Exception:
+            return
+        if not repo_map.success or not repo_map.output:
+            return
+
+        file_lines: list[str] = []
+        for line in repo_map.output.splitlines():
+            if line.startswith("File: "):
+                file_lines.append(line[len("File: ") :].strip())
+            if len(file_lines) >= 12:
+                break
+        if file_lines:
+            context_manager.record_finding("Repo map candidates: " + ", ".join(file_lines))
 
     def _next_decision(self, prompt: dict[str, Any], tools: list[Tool]) -> StepDecision:
         assert self.role_config is not None
@@ -317,6 +431,26 @@ class ToolAugmentedExecutor:
             )
         except Exception:
             pass
+
+
+def _extract_localization_terms(text: str, limit: int = 6) -> list[str]:
+    """Return a compact, ordered list of likely search terms for localization."""
+    terms: list[str] = []
+    seen: set[str] = set()
+    for token in re.findall(r"[A-Za-z_][A-Za-z0-9_]+", text):
+        cleaned = token.strip("_")
+        if len(cleaned) < 4:
+            continue
+        lower = cleaned.lower()
+        if lower in _LOCALIZATION_STOPWORDS:
+            continue
+        if lower in seen:
+            continue
+        seen.add(lower)
+        terms.append(cleaned)
+        if len(terms) >= limit:
+            break
+    return terms
 
 
 def _first_escaping_path(workspace: Path, args: dict[str, Any]) -> str:

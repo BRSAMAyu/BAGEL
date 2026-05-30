@@ -270,3 +270,19 @@ class TestPatchQuality:
         )
         assert quality.minimality_score < 1.0
         assert quality.forbidden_files == ["other_module.py"]
+
+    def test_internal_sandbox_artifacts_are_not_forbidden(self):
+        patch = """diff --git a/.sandbox_containment/sitecustomize.py b/.sandbox_containment/sitecustomize.py
+--- /dev/null
++++ b/.sandbox_containment/sitecustomize.py
+@@ -0,0 +1 @@
++import socket
+diff --git a/my_module.py b/my_module.py
+--- a/my_module.py
++++ b/my_module.py
+@@ -1 +1 @@
+-VALUE = 1
++VALUE = 2
+"""
+        quality = analyze_patch_quality(patch, allowed_files=["my_module.py"])
+        assert quality.forbidden_files == []

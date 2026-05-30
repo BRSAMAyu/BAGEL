@@ -68,20 +68,25 @@ class ExperimentRunner:
         self.config = config or BagelConfig()
         self.baselines = BaselineRunner(self.config)
 
-    def _clean_all_workspaces(self) -> None:
-        """Scan runs_dir and delete 'workspace' and 'shadow_worktrees' inside completed run dirs to prevent disk exhaustion."""
-        runs_dir = self.config.runtime.runs_dir
-        if not runs_dir.exists():
+    def _clean_result_workspace(self, result: TaskResult) -> None:
+        """Delete only the workspace that belongs to a completed result.
+
+        Benchmark shards may run in separate processes while sharing the same
+        ``runs/`` directory.  A global scan-and-delete can remove another
+        still-running BAGEL workspace, turning valid runs into spurious
+        ``No such file or directory`` or git lock failures.
+        """
+        report_path = Path(result.report_path) if result.report_path else None
+        run_dir = report_path.parent if report_path and report_path.is_file() else report_path
+        if not run_dir or not run_dir.exists() or not run_dir.name.startswith("run_"):
             return
-        for run_dir in runs_dir.glob("run_*"):
-            if run_dir.is_dir():
-                for sub in ["workspace", "shadow_worktrees"]:
-                    d = run_dir / sub
-                    if d.exists():
-                        try:
-                            shutil.rmtree(d)
-                        except Exception:
-                            pass
+        for sub in ["workspace", "shadow_worktrees"]:
+            target = run_dir / sub
+            if target.exists():
+                try:
+                    shutil.rmtree(target)
+                except Exception:
+                    pass
 
     def run_suite(
         self,
@@ -92,7 +97,6 @@ class ExperimentRunner:
         budget_enforcer: SameBudgetEnforcer | None = None,
     ) -> ExperimentReport:
         """Run all task x agent combinations and produce a report."""
-        self._clean_all_workspaces()
         checkpoint_path = None
         completed_keys: set[tuple[str, str]] = set()
         results = []
@@ -152,8 +156,9 @@ class ExperimentRunner:
                 results.append(res)
                 print(f"[{run_idx}/{total}] {task.task_id} / {agent.kind}: success={res.success}")
 
-                # Clean up workspace to prevent disk exhaustion
-                self._clean_all_workspaces()
+                # Clean up only this completed run's workspace.  Never scan the
+                # global runs directory while other shard processes may be live.
+                self._clean_result_workspace(res)
 
                 # Save checkpoint atomically
                 if checkpoint_path:
@@ -280,7 +285,6 @@ class ExperimentRunner:
 
         Statistical analysis: bootstrap CI, McNemar test, paired win/loss/tie.
         """
-        self._clean_all_workspaces()
         results = []
         for run_idx in range(repeat_runs):
             for task in tasks:
@@ -291,7 +295,7 @@ class ExperimentRunner:
                         res.metrics = {}
                     res.metrics["run_idx"] = run_idx
                     results.append(res)
-                    self._clean_all_workspaces()
+                    self._clean_result_workspace(res)
 
         metrics_table = summarize_results(results)
 
@@ -372,13 +376,12 @@ class ExperimentRunner:
         output_dir: Path,
     ) -> BridgeReport:
         """Bridge tasks: single run, detailed trace analysis."""
-        self._clean_all_workspaces()
         results = []
         for task in tasks:
             for agent in agents:
                 res = self.baselines.run(task, agent)
                 results.append(res)
-                self._clean_all_workspaces()
+                self._clean_result_workspace(res)
 
         metrics_table = summarize_results(results)
 

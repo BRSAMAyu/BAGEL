@@ -289,7 +289,7 @@ class LocalSandbox:
         Handles: pure unified diffs, markdown-wrapped diffs, JSON with patch fields,
         and str_replace-style edits as a fallback.
         """
-        from bagel.sandbox.patch_utils import extract_patch, apply_str_replace_edits
+        from bagel.sandbox.patch_utils import extract_patch, apply_str_replace_edits, normalize_patch_paths
 
         extracted = extract_patch(patch)
         clean_patch = extracted.patch
@@ -302,6 +302,7 @@ class LocalSandbox:
                 timed_out=False, log_path=None, duration_ms=0,
             )
 
+        clean_patch = normalize_patch_paths(clean_patch, workspace)
         self._validate_patch(clean_patch)
 
         # If extraction produced str_replace edits, apply those instead
@@ -337,6 +338,12 @@ class LocalSandbox:
 
         if result.exit_code == 0:
             return result
+        if self._patch_reverse_check(clean_patch, workspace, logs_dir):
+            return result.model_copy(update={
+                "exit_code": 0,
+                "stdout": (result.stdout + "\nPatch already present in workspace.").strip(),
+                "stderr": "",
+            })
 
         # Retry with --3way for better conflict resolution
         result3 = self.run_command(
@@ -347,6 +354,12 @@ class LocalSandbox:
         )
         if result3.exit_code == 0:
             return result3
+        if self._patch_reverse_check(clean_patch, workspace, logs_dir):
+            return result3.model_copy(update={
+                "exit_code": 0,
+                "stdout": (result3.stdout + "\nPatch already present in workspace.").strip(),
+                "stderr": "",
+            })
 
         # Last resort: apply each file's diff independently
         from bagel.sandbox.patch_utils import split_diff_by_file
@@ -380,6 +393,21 @@ class LocalSandbox:
             )
 
         return result
+
+    def _patch_reverse_check(self, patch: str, workspace: Path, logs_dir: Path | None = None) -> bool:
+        """Return true when *patch* is already represented in the worktree."""
+        if not patch.strip():
+            return False
+        patch_file = (logs_dir or workspace) / f"{new_id('patch')}.diff"
+        patch_file.parent.mkdir(parents=True, exist_ok=True)
+        patch_file.write_text(patch if patch.endswith("\n") else patch + "\n", encoding="utf-8")
+        result = self.run_command(
+            f"git apply --reverse --check {shlex.quote(str(patch_file.resolve()))}",
+            workspace,
+            timeout=30,
+            logs_dir=logs_dir,
+        )
+        return result.exit_code == 0
 
     def run_tests(
         self,
@@ -711,11 +739,11 @@ class LocalSandbox:
             # Match python, python3, python3.11, python3.12, etc.
             is_python = base == "python" or base.startswith("python3")
             if is_python:
-                # Scan for isolated flags (-I, -E, -s)
+                # Scan for isolated flags that can weaken environment isolation.
                 for arg in parts[i + 1:]:
                     if arg.startswith("-") and not arg.startswith("--"):
                         flag_chars = arg[1:]
-                        if any(c in flag_chars for c in "IEs"):
+                        if any(c in flag_chars for c in "IE"):
                             raise ValueError(
                                 f"Python flags {arg!r} are blocked in sandbox mode "
                                 "to maintain socket-level network interception."

@@ -67,3 +67,91 @@ def test_scaffold_baselines_dispatch(mock_repo_path):
     res_oh = runner.run(task, agent_oh)
     assert res_oh.task_id == task.task_id
     assert res_oh.metrics["baseline_kind"] == "openhands_like"
+
+
+def test_bagel_full_hides_oracle_metadata_by_default(mock_repo_path, monkeypatch):
+    runner = BaselineRunner(BagelConfig())
+    seen_metadata = {}
+
+    class DummyRuntime:
+        def __init__(self, config):
+            pass
+
+        def run_task(self, task):
+            seen_metadata.update(task.metadata)
+            from bagel.schemas.task import TaskResult
+
+            return TaskResult(
+                run_id="run_dummy",
+                task_id=task.task_id,
+                success=True,
+                final_patch="",
+                metrics={},
+            )
+
+    monkeypatch.setattr("bagel.runtime.BagelRuntime", DummyRuntime)
+    task = CodingTask(
+        name="oracle_task",
+        description="Fix task",
+        repo_path=str(mock_repo_path),
+        target_files=["src/core.py"],
+        test_command="git status",
+        metadata={
+            "repair_patch": "oracle",
+            "baseline_naive_patch": "naive",
+            "expected_faulty_belief": "answer",
+            "expected_probe_type": "answer_probe",
+            "mechanism_family": "shape_broadcasting",
+        },
+    )
+
+    result = runner.run(task, AgentConfig(name="bagel", kind="bagel_full"))
+
+    assert result.metrics["oracle_metadata_hidden"] is True
+    assert "repair_patch" not in seen_metadata
+    assert "baseline_naive_patch" not in seen_metadata
+    assert "expected_faulty_belief" not in seen_metadata
+    assert "expected_probe_type" not in seen_metadata
+    assert seen_metadata["mechanism_family"] == "shape_broadcasting"
+
+
+def test_bagel_full_can_expose_oracle_metadata_for_controlled_validation(mock_repo_path, monkeypatch):
+    runner = BaselineRunner(BagelConfig())
+    seen_metadata = {}
+
+    class DummyRuntime:
+        def __init__(self, config):
+            pass
+
+        def run_task(self, task):
+            seen_metadata.update(task.metadata)
+            from bagel.schemas.task import TaskResult
+
+            return TaskResult(
+                run_id="run_dummy",
+                task_id=task.task_id,
+                success=True,
+                final_patch="",
+                metrics={},
+            )
+
+    monkeypatch.setattr("bagel.runtime.BagelRuntime", DummyRuntime)
+    task = CodingTask(
+        name="oracle_task",
+        description="Fix task",
+        repo_path=str(mock_repo_path),
+        target_files=["src/core.py"],
+        test_command="git status",
+        metadata={"repair_patch": "oracle"},
+    )
+
+    runner.run(
+        task,
+        AgentConfig(
+            name="bagel",
+            kind="bagel_full",
+            options={"expose_oracle_metadata": True},
+        ),
+    )
+
+    assert seen_metadata["repair_patch"] == "oracle"
