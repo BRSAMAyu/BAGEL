@@ -20,13 +20,39 @@
 
 ## 已完成阶段
 
-### Phase 0: 实验可信度止血
+### Phase 0: 实验可信度止血 ✅
 - 6 个 commits，26 个 contract tests 全部通过
 - 一轮独立审查发现 1 FAIL + 5 WARN，已全部修复
 
+### 立即执行清单（10 项）✅
+- #1 ✅ 修 SWE-bench runner API + Docker image (56dbce9)
+- #2 ✅ 删除 heuristic belief fallback (56dbce9)
+- #3 ✅ 修 /audit 和 /compact CLI (47bd055)
+- #4 ✅ SWE-bench runner contract tests (e4ac5f3)
+- #5 ✅ Belief extraction contract tests (9647790)
+- #6 ✅ Baseline fairness contract tests (e83d3e4)
+- #7 ✅ Full SWE-agent official baseline runner (9dacc67)
+- #8 ✅ BagelEvent schema (4c35eed)
+- #9 ✅ 拆分 runtime.py → 3 个 mixin (e62d9df)
+
+## 当前 commit 历史
+```
+e62d9df refactor(runtime): extract metrics, execution, finalization mixins from _runtime.py
+9dacc67 feat(experiments): add full SWE-agent official baseline runner
+4c35eed feat(runtime): add BagelEvent schema with typed event stream
+5af5b09 docs: update workflow progress with Phase 0 completion status
+edab1fc fix(experiments): correct Best-of-N config kwarg, keep Reflexion cumulative cost
+9647790 test(experiments): add belief extraction contract tests
+e83d3e4 test(experiments): add baseline fairness contract tests
+e4ac5f3 test(experiments): add SWE-bench runner contract tests
+47bd055 fix(cli): prevent /audit and /evidence crash, mark /compact as unimplemented
+56dbce9 fix(experiments): correct mini-swe-agent API calls, Docker images, remove fabricated belief
+```
+
 ## 审查验收记录
 
-- [Phase 0 审查报告](audit_reports/phase0_audit.md) — 1 FAIL (Best-of-N kwarg), 5 WARN, 修复后重新提交
+- [Phase 0 第一轮审查](audit_reports/phase0_audit.md) — 1 FAIL (Best-of-N kwarg), 5 WARN → 全部修复
+- [Phase 0 第二轮审查](audit_reports/phase0_audit_r2.md) — 8 PASS, 1 WARN, 0 FAIL
 
 ## 关键发现与决策
 
