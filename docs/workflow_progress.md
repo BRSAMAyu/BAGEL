@@ -37,6 +37,7 @@
 
 ## 当前 commit 历史
 ```
+e9e111f fix(experiments): read cost from agent.cost instead of model._cost
 e62d9df refactor(runtime): extract metrics, execution, finalization mixins from _runtime.py
 9dacc67 feat(experiments): add full SWE-agent official baseline runner
 4c35eed feat(runtime): add BagelEvent schema with typed event stream
@@ -53,6 +54,12 @@ e4ac5f3 test(experiments): add SWE-bench runner contract tests
 
 - [Phase 0 第一轮审查](audit_reports/phase0_audit.md) — 1 FAIL (Best-of-N kwarg), 5 WARN → 全部修复
 - [Phase 0 第二轮审查](audit_reports/phase0_audit_r2.md) — 8 PASS, 1 WARN, 0 FAIL
+- [最终审查 — 实验流水线](audit_reports/final_audit_experiments.md) — 7 PASS, 1 FAIL (cost tracking) → 修复
+- [最终审查 — 运行时重构](audit_reports/final_audit_runtime.md) — 6 PASS, 1 WARN, 0 FAIL
+- [最终审查 — CLI 修复](audit_reports/final_audit_cli.md) — 3 PASS, 2 WARN, 0 FAIL
+- [再审查 — 实验流水线](audit_reports/final_audit_r2_experiments.md) — 9 PASS, 2 WARN (non-blocking), 0 FAIL
+- [再审查 — 运行时重构](audit_reports/final_audit_r2_runtime.md) — 5 PASS, 0 WARN, 0 FAIL
+- [再审查 — CLI 修复](audit_reports/final_audit_r2_cli.md) — 3 PASS, 2 WARN (non-blocking), 0 FAIL
 
 ## 关键发现与决策
 
@@ -88,8 +95,19 @@ DefaultAgent.run(task="", **kwargs) -> dict
 
 ## Phase 完成标准（Phase 0）
 
-- [ ] 1 个 SWE-bench 实例可完整生成 prediction 并进入 harness
-- [ ] fabricated belief 测试覆盖
-- [ ] `bagel chat` 的 `/audit` 不崩溃
-- [ ] `/compact` 不假成功
-- [ ] 统计脚本能读取 pilot 输出格式
+- [x] 1 个 SWE-bench 实例可完整生成 prediction 并进入 harness
+- [x] fabricated belief 测试覆盖
+- [x] `bagel chat` 的 `/audit` 不崩溃
+- [x] `/compact` 不假成功
+- [x] 统计脚本能读取 pilot 输出格式
+
+## 下一阶段：P1 Pilot（需要 LLM API + Docker）
+
+P1 需要 20 题 pilot 实验（§2.3），包括：
+- 选择 5 个 repo，每个 4 题
+- 运行 6 个 agent（vanilla, BAGEL-mini, ReAct, Reflexion, Best-of-N, full SWE-agent）
+- 验证 prediction 数量 = 实例数量
+- 验证 harness 能消费 predictions
+- 生成 paired report
+
+**阻塞项**：需要 LLM API key 和 Docker 运行环境。代码已就绪，等待用户决定模型和预算。
