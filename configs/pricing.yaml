@@ -35,7 +35,14 @@ models:
     last_updated: "2026-05-01"
 
   deepseek-chat:
-    # DeepSeek V3 (chat endpoint)
+    # Alias for deepseek-v4-flash (deprecated 2026/07/24)
+    input_per_million: 0.14
+    output_per_million: 0.28
+    cached_input_per_million: 0.014
+    last_updated: "2026-05-31"
+
+  deepseek-v4-flash:
+    # DeepSeek V4 Flash — cost-effective model
     input_per_million: 0.14
     output_per_million: 0.28
     cached_input_per_million: 0.014
