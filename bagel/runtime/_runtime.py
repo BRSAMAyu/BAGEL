@@ -111,7 +111,18 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
         fig = replay_to_state(events_path, run_id)
         
         # 2. Restore active shadow graph state
-        self.projector.project(fig)
+        import tempfile
+        from bagel.graph.snapshots import GraphSnapshot
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir) / "temp_snapshot.json"
+            fig.to_json_file(tmp_path)
+            fake_snapshot = GraphSnapshot(
+                snapshot_id="snap_resume",
+                graph_version=fig.version,
+                path=tmp_path,
+                sha256="",
+            )
+            self.projector.project(fake_snapshot)
         
         # 3. Restore pricing ledgers
         store = SQLiteEventStore(events_path)
@@ -372,17 +383,57 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
                 max_ratio = max(item.affected_ratio for item in safe.breakdowns)
                 metrics["cascade_failure_rate"] = max(metrics.get("cascade_failure_rate", 0.0), max_ratio)
 
-            # Automatic Safe Revision Rollback on Safety violations
+            # Automatic Safe Revision Rollback on Safety violations (Conservative File-Level Rollback)
             if safe and not safe.is_safe:
-                rollback_target = workspace.initial_commit
+                default_target = workspace.initial_commit
                 executed_actions = [a for a in fig.actions() if a.status == "executed" and a.parent_workspace_snapshot]
                 if executed_actions:
-                    rollback_target = executed_actions[-1].parent_workspace_snapshot
-                self.workspace_manager.restore_checkpoint(workspace.root, rollback_target)
+                    default_target = executed_actions[-1].parent_workspace_snapshot
+                
+                unsafe_breakdowns = [b for b in safe.breakdowns if not self.safe_revision._is_breakdown_safe(b)]
+                reverted_files = []
+                stale_beliefs = []
+                
+                for b in unsafe_breakdowns:
+                    # Offending actions downstream of belief_id
+                    downstream_acts = fig.downstream_actions(b.belief_id)
+                    for action in downstream_acts:
+                        if action.action_type == "code_edit" and action.target_files and action.status == "executed":
+                            target_commit = action.parent_workspace_snapshot or default_target
+                            for f in action.target_files:
+                                try:
+                                    self.workspace_manager._run_git(workspace.root, ["checkout", target_commit, "--", f])
+                                    reverted_files.append(f)
+                                except Exception:
+                                    try:
+                                        self.workspace_manager._run_git(workspace.root, ["checkout", default_target, "--", f])
+                                        reverted_files.append(f)
+                                    except Exception:
+                                        pass
+                    
+                    # Mark corresponding belief nodes as "stale" in FIGStore
+                    if b.belief_id in fig.graph:
+                        belief_node = fig.graph.nodes[b.belief_id]
+                        if belief_node.get("node_type") == "belief":
+                            from pydantic import TypeAdapter
+                            from bagel.schemas.belief import BeliefCommit
+                            adapter = TypeAdapter(BeliefCommit)
+                            belief_obj = adapter.validate_python(belief_node["payload"])
+                            updated_belief = belief_obj.model_copy(update={"lifecycle_state": "stale"})
+                            fig.update_belief(updated_belief)
+                            stale_beliefs.append(b.belief_id)
+                            self._event(store, run_id, task.task_id, fig, EventType.BeliefStaled, {
+                                "belief": updated_belief.model_dump(mode="json"),
+                                "reason": f"Safe revision safety thresholds violated. Status: {safe.status}"
+                            }, actor="safe_revision")
+                
                 self._event(store, run_id, task.task_id, fig, EventType.AutomaticRollbackExecuted, {
-                    "rollback_target_commit": rollback_target,
+                    "rollback_target_commit": default_target,
+                    "reverted_files": list(set(reverted_files)),
+                    "stale_beliefs": stale_beliefs,
                     "reason": f"Safe revision safety thresholds violated. Status: {safe.status}"
                 }, actor="safe_revision")
+
 
             # -- Handle arbiter decision --
             if decision.decision == "stop_failure":
@@ -517,7 +568,9 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
             )
 
             repair_action = augmented_executor.propose_repair_with_tools(
-                task, target_belief, workspace.root, tools, context_manager, max_tool_calls=10
+                task, target_belief, workspace.root, tools, context_manager,
+                max_tool_calls=5,
+                timeout_seconds=max(60, self.config.runtime.max_wall_time_minutes * 60 / max(self.config.runtime.max_iterations, 1)),
             )
         repair_action = self._materialize_action(repair_action, workspace, target_belief)
 

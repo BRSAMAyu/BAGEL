@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -99,11 +100,13 @@ class ToolAugmentedExecutor:
         tools: list[Tool],
         context_manager: ContextManager,
         max_tool_calls: int = 10,
+        timeout_seconds: float = 300.0,
     ) -> ActionProposal:
         """Use ACI tools to inspect/edit, then return a diff-backed action."""
         if not self.role_config or not self.role_config.enabled:
             return self._fallback_action(task, belief, workspace, "model disabled")
 
+        _start = time.time()
         memory = WorkingMemory()
         tool_map = {tool.name: tool for tool in tools}
         tools_desc = "\n".join(f"- {tool.name}: {tool.description}" for tool in tools)
@@ -112,6 +115,8 @@ class ToolAugmentedExecutor:
             self._seed_no_target_context(task, workspace, context_manager, tool_map)
 
         for _call_idx in range(effective_max_tool_calls):
+            if time.time() - _start > timeout_seconds:
+                return self._fallback_action(task, belief, workspace, "tool loop timeout")
             self._maybe_summarize_history(memory)
             instruction = (
                 "Determine the next tool step. Return StepDecision JSON with thought, tool, and args. "

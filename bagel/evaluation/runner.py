@@ -128,7 +128,7 @@ class ExperimentRunner:
                     continue
                 run_idx += 1
                 try:
-                    per_run_timeout = 600  # 10 minutes per task×agent run
+                    per_run_timeout = 300  # 5 minutes per task×agent run
                     res = _run_with_timeout(
                         lambda t=task, a=agent: self.baselines.run(t, a),
                         timeout_seconds=per_run_timeout,
