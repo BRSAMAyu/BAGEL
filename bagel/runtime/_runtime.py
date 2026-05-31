@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, AsyncGenerator
 
 from bagel.agents.adversarial_auditor import AdversarialAuditor
 from bagel.agents.auditor import PrimaryAuditor
@@ -66,7 +66,11 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
         )
         self.auditor = PrimaryAuditor()
         self.adversarial_auditor = AdversarialAuditor()
-        self.sandbox = LocalSandbox()
+        if self.config.runtime.container_isolation:
+            from bagel.sandbox.docker_runner import DockerSandbox
+            self.sandbox = DockerSandbox()
+        else:
+            self.sandbox = LocalSandbox()
         self.workspace_manager = WorkspaceManager(self.config.runtime.runs_dir)
         self.static = StaticAnalyzer()
         self.projector = ShadowGraphProjector()
@@ -91,6 +95,52 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
         self.event_callback: Callable[[str, dict[str, Any], str | None], None] | None = None
         self.model_router = ModelRouter(self.config)
         self.lazy_tier_metrics = LazyTierMetrics()
+        self._async_event_queue = None
+
+    def resume_session(self, run_id: str, workspace_root: Path) -> FIGStore:
+        """AUTHORITATIVE session recovery: reconstructs FIG, shadow graph, pricing ledger, and active state from events.sqlite."""
+        from bagel.event_store.sqlite_store import SQLiteEventStore
+        from bagel.event_store.replay import replay_to_state
+        from bagel.graph.fig_store import FIGStore
+        
+        events_path = self.config.runtime.runs_dir / run_id / "events.sqlite"
+        if not events_path.exists():
+            raise FileNotFoundError(f"No events database found for run_id '{run_id}' at {events_path}")
+            
+        # 1. Reconstruct FIG topology in-memory using SQLite event player
+        fig = replay_to_state(events_path, run_id)
+        
+        # 2. Restore active shadow graph state
+        self.projector.project(fig)
+        
+        # 3. Restore pricing ledgers
+        store = SQLiteEventStore(events_path)
+        try:
+            for event in store.list_events(run_id=run_id):
+                if event.event_type == "ModelCallRecorded":
+                    payload = event.payload
+                    self.model_gateway.ledger.record(
+                        role=payload.get("role", "unknown"),
+                        model_id=payload.get("model_id", "unknown"),
+                        token_in=payload.get("token_in", 0),
+                        token_out=payload.get("token_out", 0),
+                        cost_usd=payload.get("cost_usd", 0.0),
+                        latency_ms=payload.get("latency_ms", 0),
+                        cache_creation_input_tokens=payload.get("cache_creation_input_tokens", 0),
+                        cache_read_input_tokens=payload.get("cache_read_input_tokens", 0),
+                    )
+                    # Accumulate in runtime totals as well
+                    self._model_token_total += payload.get("token_in", 0) + payload.get("token_out", 0)
+                    self._model_token_in += payload.get("token_in", 0)
+                    self._model_token_out += payload.get("token_out", 0)
+                    self._model_cache_creation += payload.get("cache_creation_input_tokens", 0)
+                    self._model_cache_read += payload.get("cache_read_input_tokens", 0)
+                    self._model_cost_total += payload.get("cost_usd", 0.0)
+                    self.budget.record(payload.get("role", "unknown"), payload.get("token_in", 0) + payload.get("token_out", 0))
+        finally:
+            store.close()
+            
+        return fig
 
     def run_task(self, task: CodingTask) -> TaskResult:
         run_id = new_id("run")
@@ -109,11 +159,52 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
         try:
             return self._run_task_inner(task, run_id, workspace, store, fig, started)
         except KeyboardInterrupt:
+            self.sandbox.cancel_all()
             self._event(store, run_id, task.task_id, fig, EventType.GracefulShutdownTriggered, {"reason": "KeyboardInterrupt"}, actor="runtime")
             metrics: dict[str, Any] = {"wall_clock_time": time.time() - started, "final_success_rate": 0.0, "patch_correctness": False, "cost_to_success": None, "wasted_retry_ratio": 0.0, "token_cost": self._model_token_total, "token_in": self._model_token_in, "token_out": self._model_token_out, "cache_creation_tokens": self._model_cache_creation, "cache_read_tokens": self._model_cache_read, "model_cost_usd": self._model_cost_total, "tool_call_count": 0, "iterations": 0, "first_pass_success_rate": 0.0, "valid_probe_rate": 0.0, "noisy_probe_rate": 0.0, "recovery_after_first_failure": False, "entropy_reduction": 0.0, "omitted_belief_precision": 0.0, "omitted_belief_recall": 0.0, "cascade_failure_rate": 0.0, "regression_breakage_rate": 0.0}
             return self._finalize(False, run_id, task, workspace, fig, store, metrics, started)
         finally:
             store.close()
+
+    async def run_task_async(self, task: CodingTask) -> AsyncGenerator[BagelEvent, None]:
+        import asyncio
+        self._async_event_queue = asyncio.Queue()
+        
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(None, self.run_task, task)
+        
+        from bagel.runtime.events import RunFinished, RunFailed
+        while not future.done() or not self._async_event_queue.empty():
+            try:
+                event_obj = await asyncio.wait_for(self._async_event_queue.get(), timeout=0.1)
+                yield event_obj
+            except asyncio.TimeoutError:
+                continue
+            except Exception:
+                break
+                
+        try:
+            result = await future
+            if result.success:
+                yield RunFinished(
+                    run_id=result.run_id,
+                    exit_status="success",
+                    total_cost=result.metrics.get("model_cost_usd", 0.0),
+                    total_tokens=result.metrics.get("token_cost", 0),
+                    duration_s=result.metrics.get("wall_clock_time", 0.0)
+                )
+            else:
+                yield RunFailed(
+                    run_id=result.run_id,
+                    error_type="Failure",
+                    error_msg="Task repair failed"
+                )
+        except Exception as e:
+            yield RunFailed(
+                run_id="unknown",
+                error_type=type(e).__name__,
+                error_msg=str(e)
+            )
 
     def _run_task_inner(self, task: CodingTask, run_id: str, workspace: Workspace, store: SQLiteEventStore, fig: FIGStore, started: float) -> TaskResult:
         self.latest_fig = fig
@@ -415,6 +506,8 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
             )
             exec_ctx.phase = "repair"
             exec_ctx.target_files = [str(p) for p in task.target_files] if hasattr(task, 'target_files') and task.target_files else []
+            for tool in tools:
+                exec_ctx.tool_registry.register(tool)
             augmented_executor = ToolAugmentedExecutor(
                 self.model_gateway,
                 executor_config,

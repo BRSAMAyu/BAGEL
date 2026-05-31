@@ -21,9 +21,13 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class BagelEvent(BaseModel):
-    """Abstract base for all agent-loop events."""
+    """Abstract base for all agent-loop events.
+
+    Every event has a schema version for forward-compatible migration.
+    """
 
     type: str = Field(default="", init=False)
+    schema_version: int = Field(default=2, init=False)
     timestamp: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc), init=False
     )
@@ -127,6 +131,7 @@ class PermissionResolved(BagelEvent):
 
 
 class ContextCompacted(BagelEvent):
+    run_id: str
     turn_id: str
     reason: str
     before_tokens: int
@@ -171,6 +176,60 @@ class SafeRevisionTriggered(BagelEvent):
     belief_id: str
     revision_id: str
     is_safe: bool
+
+
+# ---------------------------------------------------------------------------
+# Model / provider events
+# ---------------------------------------------------------------------------
+
+
+class ModelCallStarted(BagelEvent):
+    turn_id: str
+    model: str
+    provider: str
+    role: str
+
+
+class ModelCallFinished(BagelEvent):
+    turn_id: str
+    model: str
+    token_in: int
+    token_out: int
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
+    cost_usd: float
+    latency_ms: int
+
+
+class CircuitBreakerOpened(BagelEvent):
+    provider: str
+    failure_count: int
+    cooldown_until: datetime | None = None
+
+
+class ContextOverflowDetected(BagelEvent):
+    run_id: str
+    turn_id: str
+    token_count: int
+    budget: int
+    recovery_strategy: str
+
+
+# ---------------------------------------------------------------------------
+# Sandbox events
+# ---------------------------------------------------------------------------
+
+
+class SandboxStarted(BagelEvent):
+    run_id: str
+    sandbox_type: str  # "local" | "docker"
+    workspace: str
+
+
+class SandboxHealthCheck(BagelEvent):
+    run_id: str
+    status: str  # "healthy" | "degraded" | "error"
+    latency_ms: int
 
 
 # ---------------------------------------------------------------------------

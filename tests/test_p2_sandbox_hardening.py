@@ -99,3 +99,43 @@ class TestSetupVsExecutionNetwork:
         sandbox = LocalSandbox()
         env = sandbox._isolated_env(tmp_path, network=True)
         assert "127.0.0.1:1" not in env.get("https_proxy", "")
+
+
+class TestWindowsJobObjectSandbox:
+    def test_windows_job_object_assignment(self, monkeypatch):
+        """Verify Windows native Job Object assignment behaves correctly when simulated."""
+        import platform
+        import subprocess
+        from unittest.mock import MagicMock
+
+        # Mock platform to return Windows
+        monkeypatch.setattr(platform, "system", lambda: "Windows")
+
+        # Mock ctypes structures and windll
+        mock_windll = MagicMock()
+        mock_windll.kernel32.CreateJobObjectW.return_value = 1234
+        mock_windll.kernel32.OpenProcess.return_value = 5678
+        mock_windll.kernel32.SetInformationJobObject.return_value = True
+        mock_windll.kernel32.AssignProcessToJobObject.return_value = True
+
+        import ctypes
+        monkeypatch.setattr(ctypes, "windll", mock_windll, raising=False)
+
+        # Mock process
+        proc = MagicMock(spec=subprocess.Popen)
+        proc.pid = 9999
+
+        sandbox = LocalSandbox()
+        from bagel.sandbox.command_runner import ResourceLimits
+        limits = ResourceLimits(memory_mb=512)
+
+        # Call the method
+        sandbox._assign_to_windows_job_object(proc, limits)
+
+        # Assert correct APIs were invoked
+        mock_windll.kernel32.CreateJobObjectW.assert_called_once()
+        mock_windll.kernel32.OpenProcess.assert_called_once_with(0x001F0FFF, False, 9999)
+        mock_windll.kernel32.SetInformationJobObject.assert_called_once()
+        mock_windll.kernel32.AssignProcessToJobObject.assert_called_once_with(1234, 5678)
+        # Should close handles
+        assert mock_windll.kernel32.CloseHandle.call_count >= 1

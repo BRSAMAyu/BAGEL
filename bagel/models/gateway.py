@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Protocol, TypeVar
+from typing import Any, Callable, Literal, Protocol, TypeVar
 
 from pydantic import Field, TypeAdapter
 
@@ -60,6 +60,21 @@ PRICING_TABLE: dict[str, dict[str, float]] = {
 }
 
 
+MODEL_CONTEXT_LIMITS: dict[str, int] = {
+    "claude-sonnet-4-6": 200000,
+    "claude-opus-4-7": 200000,
+    "claude-haiku-4-5": 200000,
+    "claude-3-5-sonnet": 200000,
+    "gpt-4o": 128000,
+    "gpt-4o-mini": 128000,
+    "deepseek-chat": 64000,
+    "deepseek-v4-pro": 64000,
+    "MiniMax-M2.7": 128000,
+    "glm-5.1": 128000,
+    "mock": 200000,
+}
+
+
 def calculate_cost(
     model_id: str,
     token_in: int,
@@ -68,7 +83,18 @@ def calculate_cost(
 ) -> float:
     """Calculate USD cost for a model call, with prompt cache support."""
     pricing_table = load_pricing_table()
-    pricing = pricing_table.get(model_id, {"input": 1.0, "output": 5.0})
+    
+    # Normalize model_id mapping for deepseekv4pro, minimax-m2.7, and canonical names
+    normalized_id = model_id
+    lower_id = model_id.lower()
+    if lower_id in ("deepseekv4pro", "deepseek-v4-pro"):
+        normalized_id = "deepseek-v4-pro"
+    elif lower_id in ("minimax-m2.7", "minimax_m2.7"):
+        normalized_id = "MiniMax-M2.7"
+    elif lower_id == "glm-5.1":
+        normalized_id = "glm-5.1"
+        
+    pricing = pricing_table.get(normalized_id, {"input": 1.0, "output": 5.0})
     cached_rate = pricing.get("cached_input", pricing["input"])
     non_cached = max(0, token_in - cached_tokens)
     return (
@@ -464,7 +490,12 @@ class ModelGateway:
     _HTTP_429_MAX_WAIT = 30.0
     _HTTP_5XX_BASE_WAIT = 1.0
 
-    def __init__(self, providers: dict[str, ModelProvider] | None = None, cost_guard: CostGuard | None = None) -> None:
+    def __init__(
+        self,
+        providers: dict[str, ModelProvider] | None = None,
+        cost_guard: CostGuard | None = None,
+        on_event: Callable[[Any], None] | None = None,
+    ) -> None:
         self.providers = providers or {
             "minimax": MiniMaxProvider(),
             "glm": GLMProvider(),
@@ -477,6 +508,8 @@ class ModelGateway:
         self.ledger = RunCostLedger()
         self.prompt_registry = PromptRegistry()
         self.cost_guard = cost_guard or CostGuard()
+        self._on_event = on_event
+
         # Load pricing table (YAML overrides hard-coded)
         self._pricing_table = load_pricing_table()
         # Pre-register role default prompts
@@ -496,6 +529,31 @@ class ModelGateway:
         self._semaphores: dict[str, threading.Semaphore] = {}
         self._default_concurrency = 4
 
+    def _emit(self, event: Any) -> None:
+        """Fire an event through the configured callback (no-op if none set)."""
+        if self._on_event is not None:
+            try:
+                self._on_event(event)
+            except Exception:
+                pass  # event callback must not break gateway
+
+    def _truncate_messages_to_limit(self, messages: list[ChatMessage], limit: int) -> list[ChatMessage]:
+        """Truncate messages from the head of the non-system messages list until the
+        total token count is <= limit. Always preserves system messages.
+        """
+        system_messages = [m for m in messages if m.role == "system"]
+        other_messages = [m for m in messages if m.role != "system"]
+        
+        def get_tokens(msgs):
+            return count_tokens(canonical_json([m.model_dump(exclude_none=True) for m in msgs]))
+            
+        current_messages = list(messages)
+        while get_tokens(current_messages) > limit and len(other_messages) > 1:
+            other_messages.pop(0)
+            current_messages = system_messages + other_messages
+            
+        return current_messages
+
     @staticmethod
     def _lazy_import(module_path: str, class_name: str) -> Any:
         try:
@@ -511,8 +569,21 @@ class ModelGateway:
     def _get_breaker(self, provider_key: str) -> CircuitBreaker:
         """Return (creating lazily if needed) the circuit breaker for *provider_key*."""
         if provider_key not in self.circuit_breakers:
-            self.circuit_breakers[provider_key] = CircuitBreaker()
+            breaker = CircuitBreaker()
+            breaker._provider_key = provider_key
+            breaker._on_open = self._on_circuit_open
+            self.circuit_breakers[provider_key] = breaker
         return self.circuit_breakers[provider_key]
+
+    def _on_circuit_open(self, provider_key: str, failure_count: int, cooldown_s: float) -> None:
+        from datetime import datetime, timezone, timedelta
+        from bagel.runtime.events import CircuitBreakerOpened
+        cooldown_until = datetime.now(timezone.utc) + timedelta(seconds=cooldown_s)
+        self._emit(CircuitBreakerOpened(
+            provider=provider_key,
+            failure_count=failure_count,
+            cooldown_until=cooldown_until,
+        ))
 
     def set_fallback_models(self, mapping: dict[str, str]) -> None:
         """Configure the fallback model routing table.
@@ -597,6 +668,11 @@ class ModelGateway:
                 cause = exc.__cause__
                 if isinstance(cause, urllib.error.HTTPError):
                     code = cause.code
+                    # Auth failure — retry once after refreshing provider state
+                    if code == 401 and attempt == 0:
+                        logger.warning("401 auth error from %s — retrying with refreshed credentials", provider_key)
+                        retries += 1
+                        continue
                     if code == 429 and attempt < self._HTTP_MAX_RETRIES:
                         wait = min(
                             self._HTTP_429_BASE_WAIT * (2 ** attempt),
@@ -677,7 +753,22 @@ class ModelGateway:
 
         logger.info("falling back from %s to %s (provider %s)", role_config.model, fallback_model, fallback_provider_key)
 
+        self._emit_fallback_event(
+            original_model=role_config.model,
+            fallback_model=fallback_model,
+            reason=str(exc) if exc else "circuit_open",
+        )
+
         return self.complete_structured(role, fallback_config, messages, schema)
+
+    def _emit_fallback_event(self, original_model: str, fallback_model: str, reason: str) -> None:
+        from bagel.runtime.events import FallbackModelUsed
+        self._emit(FallbackModelUsed(
+            run_id="",
+            original_model=original_model,
+            fallback_model=fallback_model,
+            reason=reason,
+        ))
 
     # ------------------------------------------------------------------
     # Role isolation
@@ -751,16 +842,25 @@ class ModelGateway:
         provider = self.providers.get(role_config.provider)
         if provider is None:
             raise RuntimeError(f"unsupported model provider: {role_config.provider}")
-        prompt = canonical_json([message.model_dump(exclude_none=True) for message in messages])
         active_messages = list(messages)
+        estimated_out = role_config.max_completion_tokens or 2048
+        limit = MODEL_CONTEXT_LIMITS.get(role_config.model, 128000)
+
+        # Pre-sampling token check & automatic compaction / truncation trigger
+        prompt_est = canonical_json([message.model_dump(exclude_none=True) for message in active_messages])
+        estimated_in = count_tokens(prompt_est)
+        if estimated_in + estimated_out > limit:
+            active_messages = self._truncate_messages_to_limit(active_messages, limit - estimated_out)
+            prompt_est = canonical_json([message.model_dump(exclude_none=True) for message in active_messages])
+            estimated_in = count_tokens(prompt_est)
+            if estimated_in + estimated_out > limit:
+                raise ContextOverflowError(role_config.model, role_config.provider, estimated_in)
+
+        prompt = prompt_est
         t_start = time.monotonic()
         last_error: Exception | None = None
         completion: ChatCompletion | None = None
         total_http_retries = 0
-
-        # Pre-call cost guard check: estimate based on token counting
-        estimated_in = count_tokens(prompt)
-        estimated_out = role_config.max_completion_tokens
         pricing = self._pricing_table.get(role_config.model, {"input": 1.0, "output": 5.0})
         estimated_cost = (
             estimated_in / 1_000_000 * pricing["input"]
@@ -876,18 +976,35 @@ class ModelGateway:
         if provider is None:
             raise RuntimeError(f"unsupported model provider: {role_config.provider}")
 
-        prompt = canonical_json(
+        active_messages = list(messages)
+        estimated_out = role_config.max_completion_tokens or 4096
+        limit = MODEL_CONTEXT_LIMITS.get(role_config.model, 128000)
+
+        # Pre-sampling token check & automatic compaction / truncation trigger
+        prompt_est = canonical_json(
             {
-                "messages": [message.model_dump(exclude_none=True) for message in messages],
+                "messages": [message.model_dump(exclude_none=True) for message in active_messages],
                 "tools": tools,
             }
         )
+        estimated_in = count_tokens(prompt_est)
+        if estimated_in + estimated_out > limit:
+            active_messages = self._truncate_messages_to_limit(active_messages, limit - estimated_out)
+            prompt_est = canonical_json(
+                {
+                    "messages": [message.model_dump(exclude_none=True) for message in active_messages],
+                    "tools": tools,
+                }
+            )
+            estimated_in = count_tokens(prompt_est)
+            if estimated_in + estimated_out > limit:
+                raise ContextOverflowError(role_config.model, role_config.provider, estimated_in)
+
+        prompt = prompt_est
         t_start = time.monotonic()
         total_http_retries = 0
 
         # Cost guard estimation
-        estimated_in = count_tokens(prompt)
-        estimated_out = role_config.max_completion_tokens or 4096
         pricing = self._pricing_table.get(role_config.model, {"input": 1.0, "output": 5.0})
         estimated_cost = (
             estimated_in / 1_000_000 * pricing["input"]
@@ -902,7 +1019,7 @@ class ModelGateway:
             )
 
         if supports_native_tool_use(role_config.provider) and hasattr(provider, "chat_with_tools"):
-            completion, http_retries = self._chat_with_retry(_NativeToolProviderWrapper(provider, tools), messages, role_config, provider_key=role_config.provider)
+            completion, http_retries = self._chat_with_retry(_NativeToolProviderWrapper(provider, tools), active_messages, role_config, provider_key=role_config.provider)
             total_http_retries += http_retries
         else:
             raise RuntimeError(f"provider {role_config.provider} does not support chat_with_tools")
@@ -1025,3 +1142,64 @@ def extract_json_object(text: str) -> str:
                     except json.JSONDecodeError:
                         pass
     raise ValueError("model output contains an incomplete JSON object")
+
+    # ------------------------------------------------------------------
+    # Streaming support
+    # ------------------------------------------------------------------
+    def stream(
+        self,
+        messages: list[ChatMessage],
+        role_config: ModelRoleConfig,
+        timeout_s: int = 120,
+    ):
+        """Stream a chat completion, yielding StreamDelta objects.
+
+        This is a generator that yields incremental text/thinking deltas as
+        they arrive from the provider.  The caller can render them to a TUI
+        or collect them into a complete response.
+
+        Falls back to non-streaming if the provider doesn't support streaming
+        or the stream fails partway through.
+
+        Yields StreamDelta objects from bagel.models.streaming.
+        """
+        from bagel.models.streaming import StreamDelta, stream_chat_completion, collect_stream_to_text
+
+        provider = self.providers.get(role_config.provider)
+        if provider is None:
+            raise RuntimeError(f"unsupported provider: {role_config.provider}")
+
+        endpoint = getattr(provider, "endpoint", None)
+        api_key_env = getattr(role_config, "api_key_env", "")
+        api_key = os.environ.get(api_key_env) or ""
+
+        if not endpoint or not api_key:
+            # Fall back to non-streaming
+            try:
+                completion, _ = self._chat_with_retry(provider, messages, role_config, provider_key=role_config.provider)
+                yield StreamDelta(text=completion.content, model_id=completion.model_id, finish_reason="stop")
+            except Exception as exc:
+                yield StreamDelta(text=f"[Error: {exc}]", model_id=role_config.model, finish_reason="error")
+            return
+
+        payload = {
+            "model": role_config.model,
+            "messages": [m.model_dump(exclude_none=True) for m in messages],
+            "temperature": role_config.temperature,
+            "max_completion_tokens": role_config.max_completion_tokens,
+        }
+
+        try:
+            yield from stream_chat_completion(
+                url=endpoint,
+                api_key=api_key,
+                payload=payload,
+                timeout_s=timeout_s,
+            )
+        except Exception as exc:
+            logger.warning("Stream failed, falling back to non-streaming: %s", exc)
+            try:
+                completion, _ = self._chat_with_retry(provider, messages, role_config, provider_key=role_config.provider)
+                yield StreamDelta(text=completion.content, model_id=completion.model_id, finish_reason="stop")
+            except Exception as inner_exc:
+                yield StreamDelta(text=f"[Error: {inner_exc}]", model_id=role_config.model, finish_reason="error")

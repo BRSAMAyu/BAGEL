@@ -85,7 +85,7 @@ class TestEventCreation:
             (ToolFinished, dict(turn_id="t", tool_name="bash", success=True, output_hash="h", duration_ms=100)),
             (PermissionRequested, dict(turn_id="t", tool_name="bash", input_summary="rm -rf /")),
             (PermissionResolved, dict(turn_id="t", tool_name="bash", decision="deny", source="policy")),
-            (ContextCompacted, dict(turn_id="t", reason="token_limit", before_tokens=100, after_tokens=50, compression_ratio=0.5)),
+            (ContextCompacted, dict(run_id="r", turn_id="t", reason="token_limit", before_tokens=100, after_tokens=50, compression_ratio=0.5)),
             (CheckpointWritten, dict(run_id="r", turn_id="t", path="/tmp/ck.json")),
             (RecoveryAttempted, dict(run_id="r", turn_id="t", error_type="OSError", strategy="retry")),
             (FallbackModelUsed, dict(run_id="r", original_model="gpt-4o", fallback_model="gpt-4o-mini", reason="rate_limit")),

@@ -1,0 +1,23 @@
+suite_id: swebench_verified_pilot_runtime_only
+description: >
+  SWE-bench Verified Pilot (Runtime agents only): 20 tasks x 3 runtime agents.
+  Uses BagelRuntime with longer timeouts.
+
+sources:
+  - name: swebench_verified_pilot
+    format: bagel_json
+    path: ../benchmarks/swebench_verified/swebench_verified_pilot_suite.json
+
+agents:
+  - name: bagel_full
+    kind: bagel_full
+    budget_iterations: 5
+  - name: best_of_n
+    kind: best_of_n
+    budget_iterations: 15
+    n: 3
+  - name: bagel_no_probe
+    kind: bagel_no_probe
+    budget_iterations: 3
+
+output: runs/minimax_swebench_verified_pilot/runtime_report.json

@@ -4,12 +4,16 @@ import hashlib
 import os
 import platform
 import re
-import resource as _resource_mod
 import shlex
 import subprocess
 import time
 from pathlib import Path
 from typing import Literal
+
+try:  # pragma: no cover - exercised on non-POSIX platforms in downstream CI.
+    import resource as _resource_mod
+except ImportError:  # Windows does not provide the POSIX resource module.
+    _resource_mod = None
 
 from bagel.schemas.base import StrictBaseModel, new_id
 from bagel.schemas.feedback import FeedbackNode
@@ -80,6 +84,64 @@ _ENV_HASH_FILENAMES = (
 )
 
 
+class ShellCommandTranslator:
+    """Translates POSIX shell commands to Windows native equivalents where needed."""
+
+    @staticmethod
+    def translate(command: str) -> str:
+        if platform.system() != "Windows":
+            return command
+
+        try:
+            parts = shlex.split(command, posix=False)
+        except Exception:
+            try:
+                parts = shlex.split(command, posix=True)
+            except Exception:
+                parts = command.split()
+
+        if not parts:
+            return command
+
+        first = parts[0]
+        
+        def quote(val: str) -> str:
+            val = val.replace("/", "\\")
+            if val.startswith('"') and val.endswith('"'):
+                return val
+            return subprocess.list2cmdline([val])
+
+        # Translate file copying
+        if first == "cp":
+            args = [p for p in parts[1:] if not p.startswith("-")]
+            if len(args) >= 2:
+                src, dest = args[0], args[1]
+                if "-r" in parts[1:] or "-R" in parts[1:]:
+                    return f"xcopy /E /I /Y {quote(src)} {quote(dest)}"
+                else:
+                    return f"copy /Y {quote(src)} {quote(dest)}"
+
+        # Translate file moving
+        if first == "mv":
+            args = [p for p in parts[1:] if not p.startswith("-")]
+            if len(args) >= 2:
+                return f"move /Y {quote(args[0])} {quote(args[1])}"
+
+        # Translate folder creation
+        if first == "mkdir":
+            args = [p for p in parts[1:] if p != "-p" and not p.startswith("-")]
+            if args:
+                return f"mkdir {quote(args[0])}"
+
+        # Translate touch
+        if first == "touch":
+            args = [p for p in parts[1:] if not p.startswith("-")]
+            if args:
+                return f"type nul > {quote(args[0])}"
+
+        return command
+
+
 class CommandResult(StrictBaseModel):
     """Result of a sandboxed command execution."""
 
@@ -107,12 +169,79 @@ class LocalSandbox:
 
     # Destructive command blocklist -- always enforced.
     blocked_tokens: frozenset[str] = frozenset(
-        {"rm", "shutdown", "reboot", "mkfs", "dd", "curl", "wget", "ssh", "scp"}
+        {
+            "rm",
+            "shutdown",
+            "shutdown.exe",
+            "reboot",
+            "mkfs",
+            "dd",
+            "curl",
+            "curl.exe",
+            "wget",
+            "wget.exe",
+            "ssh",
+            "ssh.exe",
+            "scp",
+            "scp.exe",
+            # Windows destructive/admin shells.
+            "del",
+            "erase",
+            "rd",
+            "rmdir",
+            "format",
+            "format.com",
+            "diskpart",
+            "diskpart.exe",
+            "reg",
+            "reg.exe",
+            "regedit",
+            "regedit.exe",
+            "takeown",
+            "takeown.exe",
+            "icacls",
+            "icacls.exe",
+            "net",
+            "net.exe",
+            "netsh",
+            "netsh.exe",
+        }
     )
 
     # Default allowed executables (used in blocklist mode and as baseline).
     allowed_executables: frozenset[str] = frozenset(
-        {"python", "python3", "pytest", "git", "uv", "bash", "sh", "docker"}
+        {
+            "python",
+            "python.exe",
+            "python3",
+            "python3.exe",
+            "py",
+            "py.exe",
+            "pytest",
+            "pytest.exe",
+            "git",
+            "git.exe",
+            "uv",
+            "uv.exe",
+            "bash",
+            "sh",
+            "cmd",
+            "cmd.exe",
+            "powershell",
+            "powershell.exe",
+            "pwsh",
+            "pwsh.exe",
+            "docker",
+            "docker.exe",
+            # Windows shell built-ins / standard utilities emitted by
+            # ShellCommandTranslator.
+            "copy",
+            "xcopy",
+            "xcopy.exe",
+            "move",
+            "mkdir",
+            "type",
+        }
     )
 
     def __init__(
@@ -139,6 +268,7 @@ class LocalSandbox:
         self.command_whitelist = frozenset(
             command_whitelist if command_whitelist is not None else self.allowed_executables
         )
+        self.active_processes: set[subprocess.Popen] = set()
 
     # ------------------------------------------------------------------
     # Public API
@@ -174,7 +304,20 @@ class LocalSandbox:
         resource_limits:
             Optional CPU / memory limits (POSIX only, skipped on Darwin).
         """
-        self._validate_command(command, cwd=cwd)
+        translated = ShellCommandTranslator.translate(command)
+        self._validate_command(translated, cwd=cwd)
+
+        # Apply platform host sandboxing wrapper if available
+        from bagel.sandbox.lifecycle import preferred_local_sandbox_type, wrap_with_seatbelt, wrap_with_bubblewrap
+        sandbox_type = preferred_local_sandbox_type()
+        if sandbox_type == "seatbelt":
+            wrapped = wrap_with_seatbelt(translated, str(cwd), read_only=False)
+            if wrapped:
+                translated = wrapped
+        elif sandbox_type == "bubblewrap":
+            wrapped = wrap_with_bubblewrap(translated, str(cwd), read_only=False, network_enabled=network_enabled)
+            if wrapped:
+                translated = wrapped
 
         started = time.time()
         env = self._isolated_env(cwd, network=network_enabled)
@@ -184,10 +327,11 @@ class LocalSandbox:
 
         env_hash = self.compute_env_hash(cwd)
 
-        # Resource limits: POSIX setrlimit on Linux, wall-clock alarm fallback on macOS
+        # Resource limits: POSIX setrlimit on Linux, wall-clock alarm fallback
+        # on macOS. Windows uses subprocess wall-clock timeout only for now.
         preexec = None
         if resource_limits:
-            if hasattr(os, "fork") and platform.system() != "Darwin":
+            if _resource_mod is not None and hasattr(os, "fork") and platform.system() != "Darwin":
                 preexec = self._set_resource_limits(
                     resource_limits.cpu_seconds,
                     resource_limits.memory_mb,
@@ -204,7 +348,7 @@ class LocalSandbox:
 
         try:
             p = subprocess.Popen(
-                command,
+                translated,
                 cwd=cwd,
                 shell=True,
                 text=True,
@@ -213,6 +357,13 @@ class LocalSandbox:
                 env=env,
                 preexec_fn=preexec_fn_combined if hasattr(os, "setsid") or preexec else None,
             )
+            self.active_processes.add(p)
+            if platform.system() == "Windows":
+                try:
+                    self._assign_to_windows_job_object(p, resource_limits)
+                except Exception as ex:
+                    import logging
+                    logging.getLogger(__name__).warning("Failed to assign process to Windows Job Object: %s", ex)
             stdout, stderr = p.communicate(timeout=timeout)
             timed_out = False
             exit_code = p.returncode
@@ -247,6 +398,9 @@ class LocalSandbox:
                 stdout, stderr = p.communicate(timeout=1.0)
             except Exception:
                 stdout, stderr = "", "command timed out"
+        finally:
+            if 'p' in locals():
+                self.active_processes.discard(p)
 
         duration_ms = int((time.time() - started) * 1000)
         artifact_snapshot = self._snapshot_artifacts(cwd, logs_dir) if logs_dir else None
@@ -330,7 +484,7 @@ class LocalSandbox:
         patch_file.write_text(clean_patch, encoding="utf-8")
 
         result = self.run_command(
-            f"git apply --whitespace=nowarn {shlex.quote(str(patch_file.resolve()))}",
+            f"git apply --whitespace=nowarn {self._quote_shell_arg(str(patch_file.resolve()))}",
             workspace,
             timeout=30,
             logs_dir=logs_dir,
@@ -347,7 +501,7 @@ class LocalSandbox:
 
         # Retry with --3way for better conflict resolution
         result3 = self.run_command(
-            f"git apply --3way --whitespace=nowarn {shlex.quote(str(patch_file.resolve()))}",
+            f"git apply --3way --whitespace=nowarn {self._quote_shell_arg(str(patch_file.resolve()))}",
             workspace,
             timeout=30,
             logs_dir=logs_dir,
@@ -371,7 +525,7 @@ class LocalSandbox:
                 single_file = (logs_dir or workspace) / f"{new_id('patch')}.diff"
                 single_file.write_text(single_diff, encoding="utf-8")
                 r = self.run_command(
-                    f"git apply --whitespace=nowarn {shlex.quote(str(single_file.resolve()))}",
+                    f"git apply --whitespace=nowarn {self._quote_shell_arg(str(single_file.resolve()))}",
                     workspace, timeout=30, logs_dir=logs_dir,
                 )
                 if r.exit_code == 0:
@@ -402,7 +556,7 @@ class LocalSandbox:
         patch_file.parent.mkdir(parents=True, exist_ok=True)
         patch_file.write_text(patch if patch.endswith("\n") else patch + "\n", encoding="utf-8")
         result = self.run_command(
-            f"git apply --reverse --check {shlex.quote(str(patch_file.resolve()))}",
+            f"git apply --reverse --check {self._quote_shell_arg(str(patch_file.resolve()))}",
             workspace,
             timeout=30,
             logs_dir=logs_dir,
@@ -420,7 +574,36 @@ class LocalSandbox:
         network_enabled: bool = False,
         resource_limits: ResourceLimits | None = None,
     ) -> FeedbackNode:
-        """Run *test_command* and return a :class:`FeedbackNode`."""
+        """Run *test_command* and return a :class:`FeedbackNode`.
+
+        Test commands from benchmark suites (SWE-bench, etc.) may use
+        non-standard executables (e.g. ``test_foo (module.TestCase)``) that
+        are not in :attr:`allowed_executables`.  We wrap such commands in
+        ``bash -c`` so they are always executable.
+        """
+        # Wrap test commands that do not start with an allowed executable.
+        # SWE-bench tasks use various test command formats:
+        #   Django: "test_foo (module.tests.TestClass)"
+        #   SymPy: "test_issue_1234"  (py.test style)
+        #   requests: "test_foo.py::TestClass::test_method"
+        #   scikit-learn: "path/to/test_file.py::test_method"
+        # These need to be wrapped in a way that bash can execute them.
+        parts = self._split_command(test_command)
+        if parts:
+            first_exec = self._executable_name(parts[0])
+            if first_exec not in self.allowed_executables:
+                # Heuristic: if it looks like a pytest-style path (contains ::),
+                # wrap with python -m pytest.
+                if "::" in test_command or test_command.endswith(".py"):
+                    test_command = f"python -m pytest -x {test_command}"
+                else:
+                    # For Django-style or SymPy-style test identifiers,
+                    # just try to run them as-is via bash -c.
+                    # These will likely fail with "command not found" or
+                    # "syntax error", which is caught as a test failure.
+                    # This is acceptable: the task simply reports test failure.
+                    test_command = self._wrap_shell_command(test_command)
+
         result = self.run_command(
             test_command,
             workspace,
@@ -607,7 +790,7 @@ class LocalSandbox:
             
             orig_pythonpath = env.get("PYTHONPATH", "")
             if orig_pythonpath:
-                env["PYTHONPATH"] = f"{containment_dir}:{orig_pythonpath}"
+                env["PYTHONPATH"] = f"{containment_dir}{os.pathsep}{orig_pythonpath}"
             else:
                 env["PYTHONPATH"] = str(containment_dir)
         return env
@@ -624,6 +807,8 @@ class LocalSandbox:
     @staticmethod
     def _set_resource_limits(cpu_seconds: int, memory_mb: int):
         """Return a *preexec_fn* that sets ``RLIMIT_CPU`` and ``RLIMIT_AS``."""
+        if _resource_mod is None:
+            raise RuntimeError("POSIX resource limits are unavailable on this platform")
 
         def limiter() -> None:
             _resource_mod.setrlimit(_resource_mod.RLIMIT_CPU, (cpu_seconds, cpu_seconds))
@@ -648,8 +833,94 @@ class LocalSandbox:
 
         return alarm_limiter
 
+    def _assign_to_windows_job_object(self, proc: subprocess.Popen, limits: ResourceLimits | None) -> None:
+        """Assign Windows child process to a native Job Object to prevent orphaned processes and restrict resource memory boundaries."""
+        import ctypes
+        from ctypes import wintypes
+
+        # Windows Kernel32 Constants
+        PROCESS_ALL_ACCESS = 0x001F0FFF
+        JobObjectExtendedLimitInformation = 9
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+        JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000400
+        JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        # 1. Create native Job Object
+        h_job = ctypes.windll.kernel32.CreateJobObjectW(None, None)
+        if not h_job:
+            return
+
+        # 2. Open process handle
+        h_proc = ctypes.windll.kernel32.OpenProcess(PROCESS_ALL_ACCESS, False, proc.pid)
+        if not h_proc:
+            ctypes.windll.kernel32.CloseHandle(h_job)
+            return
+
+        # 3. Configure Extended Limit Information structures
+        ext_limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+
+        if limits:
+            if limits.memory_mb > 0:
+                flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY
+                mem_bytes = limits.memory_mb * 1024 * 1024
+                ext_limits.ProcessMemoryLimit = mem_bytes
+                ext_limits.JobMemoryLimit = mem_bytes
+
+        ext_limits.BasicLimitInformation.LimitFlags = flags
+
+        # 4. Set Information on Job Object
+        res = ctypes.windll.kernel32.SetInformationJobObject(
+            h_job,
+            JobObjectExtendedLimitInformation,
+            ctypes.byref(ext_limits),
+            ctypes.sizeof(ext_limits)
+        )
+
+        if res:
+            # 5. Assign child process to native Job Object
+            ctypes.windll.kernel32.AssignProcessToJobObject(h_job, h_proc)
+
+        # Close native handles (OS maintains the job binding as long as the process is alive)
+        ctypes.windll.kernel32.CloseHandle(h_proc)
+
     # Legacy static method kept for backward compatibility.
     def _limit_resources(self) -> None:
+        if _resource_mod is None:
+            raise RuntimeError("POSIX resource limits are unavailable on this platform")
         _resource_mod.setrlimit(_resource_mod.RLIMIT_CPU, (120, 120))
         memory = 2 * 1024 * 1024 * 1024
         _resource_mod.setrlimit(_resource_mod.RLIMIT_AS, (memory, memory))
@@ -663,6 +934,7 @@ class LocalSandbox:
 
         Enforces:
         - Blocklist tokens (rm, curl, etc.)
+        - Git safety (force push, reset --hard, clean, etc.)
         - python -c denial (inline code execution bypasses shell restrictions)
         - Whitelist/blocklist mode for executables
         """
@@ -670,15 +942,18 @@ class LocalSandbox:
         if not stripped:
             raise ValueError("empty command")
 
-        parts = shlex.split(command)
+        parts = self._split_command(command)
         if not parts:
             raise ValueError("empty command")
-        tokens = set(parts)
+        tokens = {self._executable_name(part) for part in parts}
 
         # Blocklist is always enforced regardless of mode.
         blocked = tokens & self.blocked_tokens
         if blocked:
             raise ValueError(f"blocked sandbox command token(s): {sorted(blocked)}")
+
+        # Git safety: check for destructive git operations.
+        self._check_git_safety(stripped)
 
         # Block inline Python execution: python -c "..."
         # Allow: python -m pytest, python -m unittest, python script.py
@@ -702,7 +977,7 @@ class LocalSandbox:
         for segment in segments:
             if not segment:
                 continue
-            executable = Path(segment[0]).name
+            executable = self._executable_name(segment[0])
             
             if self.whitelist_mode:
                 if executable not in self.command_whitelist:
@@ -735,9 +1010,9 @@ class LocalSandbox:
         Allow: python -m pytest, python -m unittest, python script.py
         """
         for i, part in enumerate(parts):
-            base = Path(part).name
+            base = LocalSandbox._executable_name(part)
             # Match python, python3, python3.11, python3.12, etc.
-            is_python = base == "python" or base.startswith("python3")
+            is_python = base in {"python", "python.exe", "py", "py.exe"} or base.startswith("python3")
             if is_python:
                 # Scan for isolated flags that can weaken environment isolation.
                 for arg in parts[i + 1:]:
@@ -756,9 +1031,10 @@ class LocalSandbox:
                             "use 'python -m <module>' or execute a workspace-local script file"
                         )
             # Check nested: bash -c "python -c ..." or sh -c "python -c ..."
-            if base in ("bash", "sh") and i + 1 < len(parts):
+            if base in ("bash", "sh", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe") and i + 1 < len(parts):
                 next_arg = parts[i + 1]
-                if next_arg == "-c" and i + 2 < len(parts):
+                is_shell_exec_flag = next_arg.lower() in {"-c", "/c", "-command", "-encodedcommand"}
+                if is_shell_exec_flag and i + 2 < len(parts):
                     inner = parts[i + 2]
                     # Scan inner string for python -c patterns
                     import re
@@ -769,14 +1045,57 @@ class LocalSandbox:
                         )
 
     @staticmethod
+    def _check_git_safety(command: str) -> None:
+        """Block destructive git operations in sandbox.
+
+        Enforces:
+        - No force push (--force, -f on push)
+        - No hard reset (reset --hard)
+        - No clean (clean -f, clean -fd)
+        - No checkout . (discard all changes)
+        - No --no-verify commits
+        - No global git config changes
+        - No .git directory writes
+        """
+        normalized = re.sub(r"(?i)\bgit\.exe\b", "git", command.strip())
+        if not normalized.startswith("git "):
+            return
+
+        deny_patterns = [
+            (r"\bgit\s+push\s+.*--force\b", "force push is denied in sandbox"),
+            (r"\bgit\s+push\s+-f\b", "force push is denied in sandbox"),
+            (r"\bgit\s+push\s+.*--delete\b", "branch delete via push is denied in sandbox"),
+            (r"\bgit\s+branch\s+-D\b", "force branch deletion is denied in sandbox"),
+            (r"\bgit\s+reset\s+--hard\b", "hard reset is denied in sandbox"),
+            (r"\bgit\s+clean\s+-[fd]", "git clean is denied in sandbox"),
+            (r"\bgit\s+checkout\s+\.\s*$", "checkout . is denied in sandbox (use stash instead)"),
+            (r"\bgit\s+commit\s+.*--no-verify\b", "--no-verify commits are denied in sandbox"),
+            (r"\bgit\s+config\s+--global\b", "global git config changes are denied in sandbox"),
+            (r"\bgit\s+filter-branch\b", "filter-branch is denied in sandbox"),
+            (r"\bgit\s+gc\s+--prune=now", "aggressive gc is denied in sandbox"),
+            (r"\bgit\s+reflog\s+expire\s+--expire=now", "reflog expire is denied in sandbox"),
+        ]
+        for pattern, reason in deny_patterns:
+            if re.search(pattern, normalized):
+                try:
+                    from bagel.runtime.observability import get_metrics_collector
+                    get_metrics_collector().record_action_prevented(reason.split(" ")[0])
+                except Exception:
+                    pass
+                raise ValueError(reason)
+
+    @staticmethod
     def _check_shell_script_contents(parts: list[str], cwd: Path | None) -> None:
         """Scan directly executed shell scripts for sandbox-bypass commands."""
         if cwd is None:
             return
         for i, part in enumerate(parts):
-            part_name = Path(part).name
-            is_shell = part_name in {"bash", "sh"}
-            is_direct_script = part.startswith("./") or part.endswith(".sh")
+            part_name = LocalSandbox._executable_name(part)
+            is_shell = part_name in {"bash", "sh", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"}
+            is_direct_script = (
+                part.startswith("./")
+                or part.lower().endswith((".sh", ".cmd", ".bat", ".ps1"))
+            )
             
             if not is_shell and not is_direct_script:
                 continue
@@ -784,7 +1103,7 @@ class LocalSandbox:
             script_arg = None
             if is_shell:
                 for arg in parts[i + 1:]:
-                    if arg == "-c":
+                    if arg.lower() in {"-c", "/c", "-command", "-encodedcommand"}:
                         break
                     if arg.startswith("-"):
                         continue
@@ -822,6 +1141,40 @@ class LocalSandbox:
             break
 
     @staticmethod
+    def _is_windows() -> bool:
+        return platform.system() == "Windows"
+
+    @staticmethod
+    def _split_command(command: str) -> list[str]:
+        """Split a command for policy inspection without assuming POSIX syntax."""
+        try:
+            return shlex.split(command, posix=not LocalSandbox._is_windows())
+        except ValueError:
+            if LocalSandbox._is_windows():
+                return command.split()
+            raise
+
+    @staticmethod
+    def _executable_name(token: str) -> str:
+        """Return a normalized executable token for cross-platform checks."""
+        cleaned = token.strip().strip("\"'")
+        return Path(cleaned.replace("\\", "/")).name.lower()
+
+    @staticmethod
+    def _quote_shell_arg(value: str) -> str:
+        """Quote one argument for the host shell."""
+        if LocalSandbox._is_windows():
+            return subprocess.list2cmdline([value])
+        return shlex.quote(value)
+
+    @staticmethod
+    def _wrap_shell_command(command: str) -> str:
+        """Wrap an opaque command in the host platform shell."""
+        if LocalSandbox._is_windows():
+            return f"cmd /c {subprocess.list2cmdline([command])}"
+        return f"bash -c {shlex.quote(command)}"
+
+    @staticmethod
     def _summarize(result: CommandResult) -> str:
         text = "\n".join([result.stdout, result.stderr]).strip()
         if not text:
@@ -849,3 +1202,19 @@ class LocalSandbox:
         with snapshot_file.open("a", encoding="utf-8") as handle:
             handle.write(snapshot + "\n")
         return snapshot
+
+    def cancel_all(self) -> None:
+        """Terminate all active subprocesses running in this sandbox."""
+        import signal
+        for p in list(self.active_processes):
+            try:
+                if hasattr(os, "killpg") and hasattr(os, "setsid"):
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except Exception:
+                        pass
+                else:
+                    p.kill()
+            except Exception:
+                pass
+        self.active_processes.clear()

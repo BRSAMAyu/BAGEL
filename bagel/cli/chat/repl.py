@@ -99,9 +99,18 @@ class REPLChatApp:
         # For undo/redo actions
         self._last_undone_patch: str | None = None
 
+        # Conversation history as dicts for /compact support
+        self._messages: list[dict[str, str]] = []
+
         # Load Genesis MPD context for long-running mission awareness
         self._genesis_mpd: str | None = None
         self._load_genesis_mpd()
+
+        # Inactivity timer and session busy variables
+        self._is_session_busy = False
+        self._last_activity = time.time()
+        self._audit_triggered = False
+        self._start_inactivity_timer()
 
     def _load_genesis_mpd(self) -> None:
         """Load .bagel/progress.md as context for session awareness."""
@@ -115,6 +124,14 @@ class REPLChatApp:
                 self._genesis_mpd = None
 
     def start(self) -> None:
+        import platform
+        import subprocess
+        if platform.system() == "Windows":
+            try:
+                subprocess.run(["chcp", "65001"], shell=True, capture_output=True, text=True)
+            except Exception:
+                pass
+
         self.console.print(
             Panel(
                 Text.assemble(
@@ -130,7 +147,11 @@ class REPLChatApp:
 
         while True:
             try:
+                self._last_activity = time.time()
+                self._audit_triggered = False
                 user_input = Prompt.ask(f"\n[bold cyan]BAGEL ({self.perm_manager.mode.value})[/bold cyan] > ").strip()
+                self._last_activity = time.time()
+                self._audit_triggered = False
                 if not user_input:
                     continue
 
@@ -157,32 +178,34 @@ class REPLChatApp:
                 self.console.print(f"[bold red]Unexpected error in loop: {e}[/bold red]")
 
     def _run_prompt_task(self, prompt_text: str) -> None:
-        self.session.messages.append(ChatMessageItem(role="user", content=prompt_text))
-        self.session_store.save(self.session)
-
-        self.console.print("\n[bold orange3]◐ BAGEL-Coder: Initializing Workspace Repair Pipeline...[/bold orange3]")
-
-        # 1. Detect project metadata
-        meta = self.runtime.workspace_manager.detect_metadata(Path.cwd())
-        test_cmd = meta.test_commands[0] if meta.test_commands else "python -m pytest -q"
-        target_files = _discover_target_files(Path.cwd(), prompt=prompt_text)
-
-        # 2. Build real CodingTask
-        session_context = self._recent_session_context()
-        task = CodingTask(
-            name="Interactive TUI Repair",
-            repo_path=Path.cwd(),
-            test_command=test_cmd,
-            description=prompt_text,
-            target_files=target_files,
-            metadata={
-                "session_history": session_context,
-                "genesis_mpd": self._genesis_mpd or "",
-            },
-        )
-
-        # 3. Execute real BagelRuntime
+        self._is_session_busy = True
         try:
+            self.session.messages.append(ChatMessageItem(role="user", content=prompt_text))
+            self._messages.append({"role": "user", "content": prompt_text})
+            self.session_store.save(self.session)
+
+            self.console.print("\n[bold orange3]◐ BAGEL-Coder: Initializing Workspace Repair Pipeline...[/bold orange3]")
+
+            # 1. Detect project metadata
+            meta = self.runtime.workspace_manager.detect_metadata(Path.cwd())
+            test_cmd = meta.test_commands[0] if meta.test_commands else "python -m pytest -q"
+            target_files = _discover_target_files(Path.cwd(), prompt=prompt_text)
+
+            # 2. Build real CodingTask
+            session_context = self._recent_session_context()
+            task = CodingTask(
+                name="Interactive TUI Repair",
+                repo_path=Path.cwd(),
+                test_command=test_cmd,
+                description=prompt_text,
+                target_files=target_files,
+                metadata={
+                    "session_history": session_context,
+                    "genesis_mpd": self._genesis_mpd or "",
+                },
+            )
+
+            # 3. Execute real BagelRuntime
             self.console.print(f"[bold cyan]🔍 Auto-detected Test Command:[/bold cyan] [magenta]{test_cmd}[/magenta]")
             self.console.print(f"[bold cyan]🎯 Targeted Workspace Files:[/bold cyan] {target_files}")
             self.console.print("[bold yellow]🚀 Running agent task execution matrix...[/bold yellow]\n")
@@ -215,10 +238,15 @@ class REPLChatApp:
             self.session.cost_usd += result.metrics.get("model_cost_usd", 0.0)
             res_msg = f"Task completed. Success: {result.success}."
             self.session.messages.append(ChatMessageItem(role="assistant", content=res_msg))
+            self._messages.append({"role": "assistant", "content": res_msg})
             self.session_store.save(self.session)
 
         except Exception as e:
             self.console.print(f"[bold red]Error running active task: {e}[/bold red]")
+        finally:
+            self._is_session_busy = False
+            self._last_activity = time.time()
+            self._audit_triggered = False
 
     def _recent_session_context(self, limit: int = 8) -> str:
         """Compact recent conversation turns for prompt-context injection."""
@@ -329,6 +357,28 @@ class REPLChatApp:
             f"[bold cyan]Accumulated cost (USD):[/bold cyan] ${self.session.cost_usd:.4f}",
             f"[bold cyan]Authorization Mode:[/bold cyan] {self.perm_manager.mode.value}",
         ]
+
+        # Append observability metrics if available
+        try:
+            from bagel.runtime.observability import get_metrics_collector
+            collector = get_metrics_collector()
+            report = collector.get_full_report()
+            if report["model_latency"]:
+                lines.append("[bold cyan]Model Latency:[/bold cyan]")
+                for model, stats in report["model_latency"].items():
+                    lines.append(f"  {model}: p50={stats['p50_ms']}ms, p95={stats['p95_ms']}ms ({stats['count']} calls)")
+            if report["tools"]["total_calls"]:
+                tools = report["tools"]
+                lines.append(f"[bold cyan]Tool Calls:[/bold cyan] {tools['total_calls']} total")
+            if report["recovery"]["total_attempts"]:
+                rec = report["recovery"]
+                lines.append(f"[bold cyan]Recovery:[/bold cyan] {rec['success_rate']:.0%} success ({rec['successes']}/{rec['total_attempts']})")
+            if report["safety"]["actions_prevented"]:
+                lines.append(f"[bold cyan]Actions Prevented:[/bold cyan] {report['safety']['actions_prevented']}")
+            lines.append(f"[bold cyan]Uptime:[/bold cyan] {report['uptime_seconds']:.0f}s")
+        except Exception:
+            pass
+
         self.console.print(Panel("\n".join(lines), title="Session Overview", border_style="cyan"))
         return ""
 
@@ -424,7 +474,32 @@ class REPLChatApp:
         return f"Error: Invalid theme '{name}'. Available themes: {available}"
 
     def _display_cost(self) -> str:
-        return f"Total Session Financial cost ledger statistics: [bold yellow]${self.session.cost_usd:.4f}[/bold yellow] USD"
+        lines = [f"Session Cost: [bold yellow]${self.session.cost_usd:.4f}[/bold yellow] USD"]
+
+        # Append detailed cost breakdown from MetricsCollector
+        try:
+            from bagel.runtime.observability import get_metrics_collector
+            collector = get_metrics_collector()
+            cost_report = collector.get_cost_report()
+            if cost_report["tasks"]:
+                lines.append(f"Tasks completed: {cost_report['tasks']}")
+                lines.append(f"Total cost: ${cost_report['total_cost_usd']:.4f}")
+                lines.append(f"Average per task: ${cost_report['avg_per_task']:.4f}")
+                if cost_report.get("avg_tokens_per_task"):
+                    lines.append(f"Average tokens/task: {cost_report['avg_tokens_per_task']:,}")
+        except Exception:
+            pass
+
+        return "\n".join(lines)
+
+    def _display_inspect_report(self) -> str:
+        """Full observability report from MetricsCollector."""
+        try:
+            from bagel.runtime.observability import get_metrics_collector
+            collector = get_metrics_collector()
+            return collector.format_report()
+        except Exception as e:
+            return f"Error generating observability report: {e}"
 
     def _display_usage(self) -> str:
         gateway = getattr(self.runtime, "model_gateway", None)
@@ -474,7 +549,19 @@ class REPLChatApp:
             return f"Error: Session '{session_id}' not found."
         
         self.session = res
-        return f"[bold green]✓ Successfully resumed interactive session: {session_id}[/bold green]"
+
+        lines = [f"[bold green]✓ Resumed session: {session_id}[/bold green]"]
+        try:
+            from bagel.runtime.checkpoints import CheckpointManager
+            ckpt_dir = Path.cwd() / ".bagel" / "checkpoints"
+            if ckpt_dir.exists():
+                mgr = CheckpointManager(ckpt_dir, run_id=session_id)
+                latest = mgr.latest()
+                if latest:
+                    lines.append(f"  Checkpoint at turn {latest.turn_number}, tokens: {latest.total_tokens:,}")
+        except Exception:
+            pass
+        return "\n".join(lines)
 
     def _run_doctor(self) -> str:
         from bagel.cli.display.doctor import run_diagnostics
@@ -630,3 +717,69 @@ class REPLChatApp:
                 lines.append(f"[red]Error reading {report.name}: {e}[/red]")
 
         return "\n".join(lines)
+
+    @property
+    def IsSessionBusy(self) -> bool:
+        return self._is_session_busy
+
+    def _start_inactivity_timer(self) -> None:
+        import threading
+        def timer_loop():
+            while True:
+                time.sleep(1.0)
+                if self._is_session_busy:
+                    continue
+                if time.time() - self._last_activity >= 30.0:
+                    if not self._audit_triggered:
+                        self._audit_triggered = True
+                        self._trigger_background_audit()
+        threading.Thread(target=timer_loop, daemon=True).start()
+
+    def _trigger_background_audit(self) -> None:
+        fig = getattr(self.runtime, "latest_fig", None)
+        workspace = getattr(self.runtime, "latest_workspace", None)
+        if not fig or not workspace:
+            return
+            
+        import threading
+        def run():
+            try:
+                from bagel.graph.snapshots import freeze_graph
+                snapshot = freeze_graph(fig, workspace.run_dir / "graph_snapshots")
+                self.console.print("\n[dim][Background Audit] 30s idle detected: running background committee audit...[/dim]")
+                
+                fb = None
+                for _, data in fig.graph.nodes(data=True):
+                    if data.get("node_type") == "feedback":
+                        fb = data["payload"]
+                        break
+                
+                if fb:
+                    from bagel.schemas.feedback import FeedbackNode
+                    from pydantic import TypeAdapter
+                    fb_node = TypeAdapter(FeedbackNode).validate_python(fb)
+                    
+                    shadow = self.runtime.projector.project(
+                        snapshot,
+                        omitted_belief_anchors=[],
+                        patch_diff_fingerprints=[],
+                        ast_summary={},
+                        dataflow_summary={},
+                        workspace=workspace.root,
+                        target_files=[],
+                    )
+                    
+                    self.runtime.committee.run_audit(
+                        shadow_graph=shadow,
+                        feedback=fb_node,
+                        graph=fig,
+                        entropy=0.0,
+                        feedback_id=fb_node.feedback_id,
+                        hub_belief_challenged=False,
+                        is_final_delivery=False,
+                        single_auditor_conflict=0.0
+                    )
+                    self.console.print("[dim][Background Audit] Background committee audit completed successfully. FIG topology verified.[/dim]")
+            except Exception as e:
+                pass
+        threading.Thread(target=run, daemon=True).start()

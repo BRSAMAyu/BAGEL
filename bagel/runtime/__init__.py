@@ -24,6 +24,11 @@ from bagel.runtime.events import (
     ToolStarted,
     TurnStarted,
 )
+from bagel.runtime.turn import TurnContext, TurnManager, TurnState
+from bagel.runtime.recovery import RecoveryAction, RecoveryDecision, RecoveryEngine, RecoveryPolicy
+from bagel.runtime.checkpoints import Checkpoint, CheckpointManager
+from bagel.runtime.reducers import reduce_run_summary, reduce_cost_breakdown, reduce_tool_stats, reduce_fig_snapshot
+from bagel.runtime.observability import MetricsCollector, get_metrics_collector
 
 __all__ = [
     "BagelRuntime",
@@ -48,4 +53,19 @@ __all__ = [
     "ToolQueued",
     "ToolStarted",
     "TurnStarted",
+    "TurnContext",
+    "TurnManager",
+    "TurnState",
+    "RecoveryAction",
+    "RecoveryDecision",
+    "RecoveryEngine",
+    "RecoveryPolicy",
+    "Checkpoint",
+    "CheckpointManager",
+    "reduce_run_summary",
+    "reduce_cost_breakdown",
+    "reduce_tool_stats",
+    "reduce_fig_snapshot",
+    "MetricsCollector",
+    "get_metrics_collector",
 ]

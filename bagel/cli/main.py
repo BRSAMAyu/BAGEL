@@ -22,8 +22,10 @@ from bagel.schemas.task import AgentConfig, CodingTask
 app = typer.Typer(help="BAGEL-Coder runtime", invoke_without_command=True)
 config_app = typer.Typer(help="Manage BAGEL configurations")
 db_app = typer.Typer(help="Manage BAGEL databases")
+sandbox_app = typer.Typer(help="Sandbox diagnostics and management")
 app.add_typer(config_app, name="config")
 app.add_typer(db_app, name="db")
+app.add_typer(sandbox_app, name="sandbox")
 
 
 @app.callback()
@@ -512,5 +514,17 @@ def db_vacuum(
             typer.echo(f"✗ Failed to vacuum {db_file}: {e}")
 
 
+@sandbox_app.command("doctor")
+def sandbox_doctor() -> None:
+    """Check sandbox capabilities and output a platform capability matrix."""
+    from bagel.sandbox.doctor import check_platform, run_diagnostics, format_report
+    platform_info = check_platform()
+    capabilities = run_diagnostics()
+    report = format_report(platform_info, capabilities)
+    typer.echo(report)
+
+
 if __name__ == "__main__":
     app()
+
+

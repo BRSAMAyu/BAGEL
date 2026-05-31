@@ -361,3 +361,31 @@ class FinalizationMixin:
             except Exception:
                 # Progress streaming must never perturb the repair loop.
                 pass
+        
+        # Push to async queue if active
+        if hasattr(self, "_async_event_queue") and self._async_event_queue is not None:
+            try:
+                import asyncio
+                from bagel.runtime import events as ev_mod
+                ev_class = getattr(ev_mod, event_type, None)
+                if ev_class is not None:
+                    sig = ev_class.model_fields if hasattr(ev_class, "model_fields") else {}
+                    filtered_payload = {k: v for k, v in payload.items() if k in sig}
+                    
+                    # Ensure mandatory fields are present
+                    for field_name, field_info in sig.items():
+                        if field_info.is_required() and field_name not in filtered_payload:
+                            if field_info.annotation is str:
+                                filtered_payload[field_name] = ""
+                            elif field_info.annotation in (int, float):
+                                filtered_payload[field_name] = 0
+                                
+                    event_obj = ev_class(**filtered_payload)
+                    try:
+                        loop = asyncio.get_running_loop()
+                        loop.call_soon_threadsafe(self._async_event_queue.put_nowait, event_obj)
+                    except RuntimeError:
+                        loop = asyncio.get_event_loop()
+                        loop.call_soon_threadsafe(self._async_event_queue.put_nowait, event_obj)
+            except Exception:
+                pass

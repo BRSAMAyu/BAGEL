@@ -245,6 +245,17 @@ class ToolAugmentedExecutor:
             ),
             ChatMessage(role="user", content=json.dumps(prompt, ensure_ascii=False)),
         ]
+        try:
+            return self._call_model(messages, tools)
+        except Exception:
+            # Fallback to deterministic executor
+            raise
+
+    def _call_model(self, messages: list[ChatMessage], tools: list[Tool]) -> StepDecision:
+        """Call the model with context overflow recovery."""
+        from bagel.models.gateway import ContextOverflowError
+        from bagel.runtime.compaction import ContextCompactor
+
         native_provider = None
         if isinstance(self.gateway, ModelGateway):
             native_provider = self.gateway.providers.get(self.role_config.provider)
@@ -254,13 +265,29 @@ class ToolAugmentedExecutor:
             and supports_native_tool_use(self.role_config.provider)
             and hasattr(native_provider, "chat_with_tools")
         )
-        if use_native_transport:
-            payload, response = self.gateway.complete_tool_call("executor", self.role_config, messages, _tool_schemas(tools))
-            decision = StepDecision.model_validate(payload)
-        else:
-            decision, response = self.gateway.complete_structured("executor", self.role_config, messages, StepDecision)
-        self._responses.append(response)
-        return decision
+
+        try:
+            if use_native_transport:
+                payload, response = self.gateway.complete_tool_call("executor", self.role_config, messages, _tool_schemas(tools))
+                decision = StepDecision.model_validate(payload)
+            else:
+                decision, response = self.gateway.complete_with_fallback("executor", self.role_config, messages, StepDecision)
+            self._responses.append(response)
+            return decision
+        except ContextOverflowError:
+            # Context too long — compact and retry once
+            msg_dicts = [m.model_dump(exclude_none=True) for m in messages]
+            compactor = ContextCompactor()
+            compacted, result = compactor.compact(msg_dicts, max_tokens=80_000)
+            compacted_messages = [ChatMessage(**m) for m in compacted]
+
+            if use_native_transport:
+                payload, response = self.gateway.complete_tool_call("executor", self.role_config, compacted_messages, _tool_schemas(tools))
+                decision = StepDecision.model_validate(payload)
+            else:
+                decision, response = self.gateway.complete_with_fallback("executor", self.role_config, compacted_messages, StepDecision)
+            self._responses.append(response)
+            return decision
 
     def _maybe_summarize_history(self, memory: WorkingMemory) -> None:
         verbose_history = memory._verbose_history()
@@ -349,6 +376,49 @@ class ToolAugmentedExecutor:
                         )
                     )
         return res
+
+    async def run_parallel_tools_async(self, safe_calls: list[tuple[Tool, StepDecision]], workspace: Path) -> list[ToolResult]:
+        """Execute multiple concurrency-safe read-only tools in parallel using asyncio.gather."""
+        import asyncio
+        tasks = []
+        for tool, decision in safe_calls:
+            # We verify safety before launching each tool
+            escaped_path = _first_escaping_path(workspace, decision.args)
+            if escaped_path:
+                async def _sec_err(p=escaped_path):
+                    return ToolResult(False, "", error=f"Security error: path '{p}' escapes the workspace boundary.")
+                tasks.append(_sec_err())
+                continue
+
+            if self.execution_context is not None:
+                perm_decision = self.execution_context.check_permission(decision.tool, decision.args)
+                if perm_decision != "allow":
+                    async def _perm_err(t=decision.tool):
+                        return ToolResult(False, "", error=f"Permission denied: tool '{t}' blocked by policy.")
+                    tasks.append(_perm_err())
+                    continue
+
+            # Run in thread pool to execute the synchronous tool concurrently
+            tasks.append(asyncio.to_thread(tool.run, workspace, decision.args))
+
+        results = await asyncio.gather(*tasks)
+        return list(results)
+
+    def run_parallel_tools(self, safe_calls: list[tuple[Tool, StepDecision]], workspace: Path) -> list[ToolResult]:
+        """Synchronous wrapper to execute concurrency-safe tools in parallel."""
+        import asyncio
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor() as executor:
+                future = executor.submit(lambda: asyncio.run(self.run_parallel_tools_async(safe_calls, workspace)))
+                return future.result()
+        else:
+            return asyncio.run(self.run_parallel_tools_async(safe_calls, workspace))
 
     @staticmethod
     def _cache_viewed_file(context_manager: ContextManager, workspace: Path, args: dict[str, Any]) -> None:

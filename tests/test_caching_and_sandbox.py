@@ -104,6 +104,7 @@ def test_tool_path_boundary_safety(tmp_path):
     # Test Unsafe traversal intercepted and blocked prior to running the tool
     # Mocking gateway responses in loop
     gateway.complete_structured.return_value = (decision_unsafe, MagicMock())
+    gateway.complete_with_fallback.return_value = (decision_unsafe, MagicMock())
     
     task = CodingTask(
         task_id="t1",
@@ -194,10 +195,8 @@ def test_dynamic_context_window_trimming(tmp_path):
         )
         
     # Mock model response for StepDecision finish
-    gateway.complete_structured.side_effect = [
-        ("concise summarized interaction log", MagicMock()),  # Summarization call return value
-        (StepDecision(thought="done", tool="finish", args={"action_type": "code_edit", "intent": "done", "expected_effect": "done", "supported_by_beliefs": ["b1"], "patch": ""}), MagicMock())  # StepDecision return value
-    ]
+    gateway.complete_structured.return_value = ("concise summarized interaction log", MagicMock())
+    gateway.complete_with_fallback.return_value = (StepDecision(thought="done", tool="finish", args={"action_type": "code_edit", "intent": "done", "expected_effect": "done", "supported_by_beliefs": ["b1"], "patch": ""}), MagicMock())
     
     tools = [DummyPathTool()]
     task = CodingTask(

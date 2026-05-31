@@ -1,0 +1,22 @@
+suite_id: swebench_verified_pilot_baseline_only
+description: >
+  SWE-bench Verified Pilot (Baseline agents only): 20 tasks x 3 baseline agents.
+  Excludes bagel_full/best_of_n/bagel_no_probe that use BagelRuntime.
+
+sources:
+  - name: swebench_verified_pilot
+    format: bagel_json
+    path: ../benchmarks/swebench_verified/swebench_verified_pilot_suite.json
+
+agents:
+  - name: single_pass
+    kind: single_pass
+    budget_iterations: 1
+  - name: react
+    kind: react
+    budget_iterations: 15
+  - name: reflexion
+    kind: reflexion
+    budget_iterations: 15
+
+output: runs/minimax_swebench_verified_pilot/baseline_report.json

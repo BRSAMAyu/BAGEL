@@ -22,6 +22,7 @@ class RuntimeConfig(StrictBaseModel):
     max_frontier_size: int = 128
     max_auditor_calls_per_cycle: int = 2
     gamma_fig_warning_threshold: float = 1.0
+    container_isolation: bool = False
 
 
 class ArbiterConfig(StrictBaseModel):
@@ -72,7 +73,7 @@ class StaticAnalysisConfig(StrictBaseModel):
 
 
 class ModelRoleConfig(StrictBaseModel):
-    provider: Literal["none", "minimax", "glm", "mock", "claude", "openai", "ollama"] = "none"
+    provider: Literal["none", "minimax", "glm", "mock", "claude", "openai", "ollama", "deepseek"] = "none"
     model: str = "MiniMax-M2.7"
     enabled: bool = False
     api_key_env: str = "OPENAI_API_KEY"

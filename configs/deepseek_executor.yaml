@@ -36,26 +36,26 @@ static_analysis:
 models:
   executor:
     provider: openai
-    model: deepseek-v4-pro
+    model: deepseek-chat
     enabled: true
     api_key_env: DEEPSEEK_API_KEY
     base_url: https://api.deepseek.com/v1
-    temperature: 1.0
+    temperature: 0.7
     top_p: 0.95
-    max_completion_tokens: 2048
+    max_completion_tokens: 4096
     timeout_seconds: 120
     max_retries: 2
     allow_deterministic_fallback: true
     reasoning_split: false
   primary_auditor:
     provider: openai
-    model: deepseek-v4-pro
+    model: deepseek-chat
     enabled: false
     api_key_env: DEEPSEEK_API_KEY
     base_url: https://api.deepseek.com/v1
-    temperature: 1.0
+    temperature: 0.7
     top_p: 0.95
-    max_completion_tokens: 2048
+    max_completion_tokens: 4096
     timeout_seconds: 120
     max_retries: 2
     allow_deterministic_fallback: true

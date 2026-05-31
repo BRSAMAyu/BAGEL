@@ -63,6 +63,8 @@ class CircuitBreaker:
     _consecutive_failures: int = field(default=0, init=False, repr=False)
     _opened_at: float = field(default=0.0, init=False, repr=False)
     _half_open_successes: int = field(default=0, init=False, repr=False)
+    _on_open: Any = field(default=None, init=False, repr=False)  # optional callback(provider_key, failure_count, cooldown_s)
+    _provider_key: str = field(default="", init=False, repr=False)
 
     # ---- public helpers ---------------------------------------------------
 
@@ -156,6 +158,16 @@ class CircuitBreaker:
         self._state = CircuitState.OPEN
         self._opened_at = time.monotonic()
         self._half_open_successes = 0
+        # Fire callback outside lock to avoid deadlock risk
+        cb = self._on_open
+        key = self._provider_key
+        failures = self._consecutive_failures
+        cooldown = self.cooldown_seconds
+        if cb is not None:
+            try:
+                cb(key, failures, cooldown)
+            except Exception:
+                pass
 
     def _transition_closed(self) -> None:
         """Must be called under ``_lock``."""

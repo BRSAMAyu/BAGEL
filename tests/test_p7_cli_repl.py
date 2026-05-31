@@ -145,6 +145,7 @@ class TestREPLSessionHistory:
         app = REPLChatApp.__new__(REPLChatApp)
         app.console = MagicMock()
         app._genesis_mpd = "Phase: value_slices"
+        app._messages = []
         app.session = Session(session_id="s", title="t", workspace_path=str(tmp_path))
         app.session.messages.append(ChatMessageItem(role="user", content="Fix auth"))
         app.session_store = MagicMock()

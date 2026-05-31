@@ -101,6 +101,7 @@ def setup_default_commands(registry: SlashCommandRegistry, app_instance: Any = N
     # 7. Financial Ledgers
     registry.register("/cost", "Show current run token and dollar cost metrics", lambda _: app_instance._display_cost() if app_instance else "Total Cost: $0.00 USD")
     registry.register("/usage", "Show detailed input/output token usage metrics", lambda _: app_instance._display_usage() if app_instance else "Token usage: 0 tokens")
+    registry.register("/inspect", "Show full observability report (latency, errors, retries, tools)", lambda _: app_instance._display_inspect_report() if app_instance else "No observability data available.")
     
     # 8. Session recovery
     registry.register("/history", "List last 20 interactive session runs", lambda _: app_instance._list_history() if app_instance else "No past session history logs found.")

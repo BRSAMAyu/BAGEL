@@ -48,11 +48,11 @@ TEMPLATES: dict[str, str] = {
         files = FILES_DATA
         for path in files:
             try:
-                with open(path) as f:
+                with open(path, encoding='utf-8') as f:
                     content = f.read()
                 for old, new in replacements.items():
                     content = content.replace(old, new)
-                with open(path, 'w') as f:
+                with open(path, 'w', encoding='utf-8') as f:
                     f.write(content)
                 print("Updated: " + path)
             except Exception as e:
