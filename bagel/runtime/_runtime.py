@@ -82,6 +82,10 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
             config=self.config,
         )
         self._model_token_total = 0
+        self._model_token_in = 0
+        self._model_token_out = 0
+        self._model_cache_creation = 0
+        self._model_cache_read = 0
         self._model_cost_total = 0.0
         self.budget = TokenBudgetPartition(max_tokens=self.config.runtime.max_tokens, meta_budget_fraction=self.config.runtime.meta_budget_fraction)
         self.event_callback: Callable[[str, dict[str, Any], str | None], None] | None = None
@@ -92,6 +96,10 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
         run_id = new_id("run")
         # Reset per-task accumulators to avoid state leakage across calls
         self._model_token_total = 0
+        self._model_token_in = 0
+        self._model_token_out = 0
+        self._model_cache_creation = 0
+        self._model_cache_read = 0
         self._model_cost_total = 0.0
         self.budget = TokenBudgetPartition(max_tokens=self.config.runtime.max_tokens, meta_budget_fraction=self.config.runtime.meta_budget_fraction)
         workspace = self.workspace_manager.prepare(task.repo_path, run_id, base_commit=task.base_commit)
@@ -102,7 +110,7 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
             return self._run_task_inner(task, run_id, workspace, store, fig, started)
         except KeyboardInterrupt:
             self._event(store, run_id, task.task_id, fig, EventType.GracefulShutdownTriggered, {"reason": "KeyboardInterrupt"}, actor="runtime")
-            metrics: dict[str, Any] = {"wall_clock_time": time.time() - started, "final_success_rate": 0.0, "patch_correctness": False, "cost_to_success": None, "wasted_retry_ratio": 0.0, "token_cost": self._model_token_total, "model_cost_usd": self._model_cost_total, "tool_call_count": 0, "iterations": 0, "first_pass_success_rate": 0.0, "valid_probe_rate": 0.0, "noisy_probe_rate": 0.0, "recovery_after_first_failure": False, "entropy_reduction": 0.0, "omitted_belief_precision": 0.0, "omitted_belief_recall": 0.0, "cascade_failure_rate": 0.0, "regression_breakage_rate": 0.0}
+            metrics: dict[str, Any] = {"wall_clock_time": time.time() - started, "final_success_rate": 0.0, "patch_correctness": False, "cost_to_success": None, "wasted_retry_ratio": 0.0, "token_cost": self._model_token_total, "token_in": self._model_token_in, "token_out": self._model_token_out, "cache_creation_tokens": self._model_cache_creation, "cache_read_tokens": self._model_cache_read, "model_cost_usd": self._model_cost_total, "tool_call_count": 0, "iterations": 0, "first_pass_success_rate": 0.0, "valid_probe_rate": 0.0, "noisy_probe_rate": 0.0, "recovery_after_first_failure": False, "entropy_reduction": 0.0, "omitted_belief_precision": 0.0, "omitted_belief_recall": 0.0, "cascade_failure_rate": 0.0, "regression_breakage_rate": 0.0}
             return self._finalize(False, run_id, task, workspace, fig, store, metrics, started)
         finally:
             store.close()
@@ -190,6 +198,10 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
             self._event(store, run_id, task.task_id, fig, EventType.BeliefCommitted, cb.model_dump(mode="json"), actor="executor")
         self._record_model_calls(store, run_id, task.task_id, fig, "executor")
         metrics["token_cost"] = self._model_token_total
+        metrics["token_in"] = self._model_token_in
+        metrics["token_out"] = self._model_token_out
+        metrics["cache_creation_tokens"] = self._model_cache_creation
+        metrics["cache_read_tokens"] = self._model_cache_read
         metrics["model_cost_usd"] = self._model_cost_total
         self._event(store, run_id, task.task_id, fig, EventType.BeliefValidated, {"belief_id": belief.belief_id, "status": "accepted_nominal"}, actor="validator")
 
@@ -444,6 +456,10 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
         self._event(store, run_id, task.task_id, fig, EventType.ActionRegenerated, {**repair_action.model_dump(mode="json"), "low_fidelity_counterfactual": fidelity_metrics["low_fidelity"]}, actor="executor")
         self._record_model_calls(store, run_id, task.task_id, fig, "executor", executor=augmented_executor)
         metrics["token_cost"] = self._model_token_total
+        metrics["token_in"] = self._model_token_in
+        metrics["token_out"] = self._model_token_out
+        metrics["cache_creation_tokens"] = self._model_cache_creation
+        metrics["cache_read_tokens"] = self._model_cache_read
         metrics["model_cost_usd"] = self._model_cost_total
         metrics["fidelity_pass_rate"] = 0.0 if fidelity_metrics["low_fidelity"] else 1.0
         if repair_action.risk == "high":

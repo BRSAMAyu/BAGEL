@@ -164,6 +164,10 @@ class MetricsMixin:
             (run_dir / "prompts" / f"model_call_{call_id:05d}.json").write_text(response.prompt_text, encoding="utf-8")
             (run_dir / "model_outputs" / f"model_call_{call_id:05d}.json").write_text(response.raw_text, encoding="utf-8")
             self._model_token_total += response.token_in + response.token_out
+            self._model_token_in += response.token_in
+            self._model_token_out += response.token_out
+            self._model_cache_creation += getattr(response, "cache_creation_input_tokens", 0) or 0
+            self._model_cache_read += getattr(response, "cache_read_input_tokens", 0) or 0
             self._model_cost_total += response.cost_usd
             self.budget.record(response.role, response.token_in + response.token_out)
             self._event(store, run_id, task_id, fig, EventType.ModelCallRecorded, payload, actor=actor)
