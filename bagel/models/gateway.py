@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import random
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -15,6 +16,7 @@ from pydantic import Field, TypeAdapter
 
 from bagel.config.loader import ModelRoleConfig
 from bagel.core.hashing import sha256_json, sha256_text
+from bagel.models.circuit_breaker import CircuitBreaker, CircuitOpenError
 from bagel.models.cost_guard import CostAction, CostExceededError, CostGuard
 from bagel.models.provider_capabilities import supports_native_tool_use
 from bagel.models.tool_call_adapter import ToolCallAdapter
@@ -26,6 +28,21 @@ logger = logging.getLogger(__name__)
 
 ModelRole = Literal["executor", "primary_auditor", "adversarial_auditor", "summarizer", "report_writer"]
 T = TypeVar("T")
+
+
+class ContextOverflowError(Exception):
+    """Raised when the provider rejects a request because the prompt exceeds the
+    model's context window.  Callers can catch this to trigger context compaction
+    and retry with a shorter prompt."""
+
+    def __init__(self, model_id: str, provider: str, token_estimate: int = 0) -> None:
+        self.model_id = model_id
+        self.provider = provider
+        self.token_estimate = token_estimate
+        super().__init__(
+            f"context too long for model '{model_id}' (provider '{provider}', "
+            f"~{token_estimate} tokens)"
+        )
 
 # ---------------------------------------------------------------------------
 # Pricing table (USD per million tokens, approximate 2025-2026)
@@ -308,7 +325,6 @@ class ChatCompletion(StrictBaseModel):
     model_id: str
     usage: dict[str, Any] = Field(default_factory=dict)
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
-    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ModelProvider(Protocol):
@@ -452,6 +468,7 @@ class ModelGateway:
         self.providers = providers or {
             "minimax": MiniMaxProvider(),
             "glm": GLMProvider(),
+            "deepseek": self._lazy_import("bagel.models.providers.deepseek_provider", "DeepSeekProvider"),
             "claude": self._lazy_import("bagel.models.providers.claude_provider", "ClaudeProvider"),
             "openai": self._lazy_import("bagel.models.providers.openai_provider", "OpenAIProvider"),
             "ollama": self._lazy_import("bagel.models.providers.ollama_provider", "OllamaProvider"),
@@ -468,6 +485,17 @@ class ModelGateway:
         # Register counterfactual priming template
         self.prompt_registry.register("counterfactual_priming", COUNTERFACTUAL_PRIMING_TEMPLATE)
 
+        # ---- Circuit breaker & fallback routing ----
+        # Per-provider circuit breakers (lazily created via _get_breaker).
+        self.circuit_breakers: dict[str, CircuitBreaker] = {}
+        # Map primary model_id -> fallback model_id.  Callers can populate this
+        # after construction or pass via ``set_fallback_models``.
+        self.fallback_models: dict[str, str] = {}
+
+        # ---- Per-provider concurrency control ----
+        self._semaphores: dict[str, threading.Semaphore] = {}
+        self._default_concurrency = 4
+
     @staticmethod
     def _lazy_import(module_path: str, class_name: str) -> Any:
         try:
@@ -478,24 +506,98 @@ class ModelGateway:
             return None
 
     # ------------------------------------------------------------------
+    # Circuit-breaker helpers
+    # ------------------------------------------------------------------
+    def _get_breaker(self, provider_key: str) -> CircuitBreaker:
+        """Return (creating lazily if needed) the circuit breaker for *provider_key*."""
+        if provider_key not in self.circuit_breakers:
+            self.circuit_breakers[provider_key] = CircuitBreaker()
+        return self.circuit_breakers[provider_key]
+
+    def set_fallback_models(self, mapping: dict[str, str]) -> None:
+        """Configure the fallback model routing table.
+
+        ``mapping`` is ``{primary_model_id: fallback_model_id, ...}``.
+        """
+        self.fallback_models = dict(mapping)
+
+    def set_concurrency_limits(self, limits: dict[str, int]) -> None:
+        """Set per-provider concurrency semaphores.
+
+        ``limits`` is ``{provider_key: max_concurrent_calls, ...}``.
+        """
+        for key, limit in limits.items():
+            self._semaphores[key] = threading.Semaphore(limit)
+
+    def _get_semaphore(self, provider_key: str) -> threading.Semaphore:
+        """Return the semaphore for a provider (default if not configured)."""
+        if provider_key not in self._semaphores:
+            self._semaphores[provider_key] = threading.Semaphore(self._default_concurrency)
+        return self._semaphores[provider_key]
+
+    def _provider_for_model(self, model_id: str) -> tuple[str, Any]:
+        """Return ``(provider_key, provider)`` for *model_id*, or raise."""
+        # Try to find a provider that lists this model, or match by naming
+        # convention.  A simple heuristic: check each provider's
+        # ``allowed_model`` attribute, then fall back to prefix matching.
+        for key, prov in self.providers.items():
+            allowed = getattr(prov, "allowed_model", None)
+            if allowed == model_id:
+                return key, prov
+        # Prefix-based heuristic (e.g. "claude-sonnet-4-6" -> "claude")
+        for key in self.providers:
+            if model_id.startswith(key):
+                return key, self.providers[key]
+        raise RuntimeError(f"no provider found for model '{model_id}'")
+
+    # ------------------------------------------------------------------
     # HTTP-level retry
     # ------------------------------------------------------------------
-    def _chat_with_retry(self, provider: ModelProvider, messages: list[ChatMessage], config: ModelRoleConfig) -> tuple[ChatCompletion, int]:
+    def _chat_with_retry(self, provider: ModelProvider, messages: list[ChatMessage], config: ModelRoleConfig, provider_key: str | None = None) -> tuple[ChatCompletion, int]:
         """Call provider.chat() with HTTP-level retry for transient errors.
+
+        Also integrates circuit-breaker state management and concurrency control:
+        - Checks the breaker before calling; raises ``CircuitOpenError`` if open.
+        - Acquires a per-provider semaphore to limit concurrent API calls.
+        - Records success / failure in the breaker.
+        - Detects context-too-long errors and raises ``ContextOverflowError``.
 
         Returns (ChatCompletion, retry_count).
         """
+        breaker = self._get_breaker(provider_key) if provider_key else None
+        semaphore = self._get_semaphore(provider_key) if provider_key else None
         retries = 0
         for attempt in range(self._HTTP_MAX_RETRIES + 1):
+            # Circuit-breaker check (before semaphore acquire)
+            if breaker:
+                breaker.check_or_raise(provider_key or "unknown")
+
+            # Acquire concurrency slot
+            if semaphore:
+                semaphore.acquire()
             try:
                 completion = provider.chat(messages, config)
+                if breaker:
+                    breaker.record_success()
                 return completion, retries
+            except CircuitOpenError:
+                if semaphore:
+                    semaphore.release()
+                raise
             except RuntimeError as exc:
+                if semaphore:
+                    semaphore.release()
+
+                # --- context-too-long detection ---
+                msg = str(exc).lower()
+                if any(tok in msg for tok in ("context_too_long", "context length", "too many tokens", "maximum context", "context_window_exceeded", "token limit")):
+                    token_est = count_tokens(canonical_json([m.model_dump(exclude_none=True) for m in messages]))
+                    raise ContextOverflowError(config.model, provider_key or "unknown", token_est) from exc
+
                 cause = exc.__cause__
                 if isinstance(cause, urllib.error.HTTPError):
                     code = cause.code
                     if code == 429 and attempt < self._HTTP_MAX_RETRIES:
-                        # Respect Retry-After header if present
                         wait = min(
                             self._HTTP_429_BASE_WAIT * (2 ** attempt),
                             self._HTTP_429_MAX_WAIT,
@@ -517,15 +619,65 @@ class ModelGateway:
                         retries += 1
                         continue
                 if isinstance(cause, urllib.error.URLError):
-                    # Timeout or connection error — retry if attempts remain
                     if attempt < self._HTTP_MAX_RETRIES:
                         wait = self._HTTP_5XX_BASE_WAIT * (2 ** attempt)
                         time.sleep(wait)
                         retries += 1
                         continue
+                # Non-retriable failure — record in breaker and propagate
+                if breaker:
+                    breaker.record_failure()
                 raise
-        # All retries exhausted — re-raise the last exception
+        # All retries exhausted — record failure and re-raise
+        if breaker:
+            breaker.record_failure()
         raise  # unreachable: loop always raises or returns
+
+    # ------------------------------------------------------------------
+    # Fallback model routing
+    # ------------------------------------------------------------------
+    def complete_with_fallback(
+        self,
+        role: ModelRole,
+        role_config: ModelRoleConfig,
+        messages: list[ChatMessage],
+        schema: type[T],
+    ) -> tuple[T, ModelResponse]:
+        """Try ``complete_structured`` on the primary model; on circuit-open or
+        persistent failure, fall back to the configured backup model.
+
+        Falls back when:
+        - The primary circuit is open (``CircuitOpenError``).
+        - The primary raises a generic ``RuntimeError`` after all retries.
+
+        Raises ``ContextOverflowError`` without fallback (callers should
+        compact and retry on the same model).
+        """
+        try:
+            return self.complete_structured(role, role_config, messages, schema)
+        except CircuitOpenError:
+            pass
+        except ContextOverflowError:
+            raise  # caller handles compaction
+        except Exception as exc:
+            logger.warning("primary model %s failed: %s — attempting fallback", role_config.model, exc)
+
+        # ---- Attempt fallback ----
+        fallback_model = self.fallback_models.get(role_config.model)
+        if not fallback_model:
+            raise
+
+        fallback_provider_key, fallback_provider = self._provider_for_model(fallback_model)
+
+        # Build a new role config pointing at the fallback model/provider.
+        fallback_config = role_config.model_copy(update={
+            "model": fallback_model,
+            "provider": fallback_provider_key,
+        })
+
+        logger.info("falling back from %s to %s (provider %s)", role_config.model, fallback_model, fallback_provider_key)
+
+        return self.complete_structured(role, fallback_config, messages, schema)
 
     # ------------------------------------------------------------------
     # Role isolation
@@ -628,7 +780,7 @@ class ModelGateway:
             )
 
         for retry_idx in range(max(1, role_config.max_retries + 1)):
-            completion, http_retries = self._chat_with_retry(provider, active_messages, role_config)
+            completion, http_retries = self._chat_with_retry(provider, active_messages, role_config, provider_key=role_config.provider)
             total_http_retries += http_retries
             try:
                 parsed, response = self.validate_structured_output(role, completion.model_id, prompt, completion.content, schema)
@@ -750,7 +902,7 @@ class ModelGateway:
             )
 
         if supports_native_tool_use(role_config.provider) and hasattr(provider, "chat_with_tools"):
-            completion, http_retries = self._chat_with_retry(_NativeToolProviderWrapper(provider, tools), messages, role_config)
+            completion, http_retries = self._chat_with_retry(_NativeToolProviderWrapper(provider, tools), messages, role_config, provider_key=role_config.provider)
             total_http_retries += http_retries
         else:
             raise RuntimeError(f"provider {role_config.provider} does not support chat_with_tools")

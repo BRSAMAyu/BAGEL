@@ -1,6 +1,8 @@
 from __future__ import annotations
 from typing import Any, Callable
 
+from bagel.runtime.compaction import ContextCompactor
+
 
 class SlashCommandRegistry:
     """Registry managing available interactive slash commands."""
@@ -32,6 +34,42 @@ class SlashCommandRegistry:
         return "\n".join(lines)
 
 
+def _make_compact_handler(app_instance: Any = None) -> Callable[..., str]:
+    """Return a /compact handler that runs ContextCompactor on the session messages."""
+
+    def _handle_compact(_args: str, *va: Any, **kw: Any) -> str:
+        messages: list[dict] | None = None
+        if app_instance is not None:
+            messages = getattr(app_instance, "_messages", None)
+        if not messages:
+            # Fallback: try the runtime attribute if available.
+            runtime = getattr(app_instance, "_runtime", None) if app_instance else None
+            if runtime is not None:
+                messages = getattr(runtime, "_messages", None)
+        if not messages:
+            return "No conversation history to compact."
+
+        compactor = ContextCompactor()
+        compacted, result = compactor.compact(messages)
+
+        # Replace in-place so the app continues with the compacted history.
+        messages.clear()
+        messages.extend(compacted)
+
+        pct = (1.0 - result.compression_ratio) * 100
+        levels = ", ".join(result.levels_applied)
+        lines = [
+            "[bold green]Context compacted.[/bold green]",
+            f"  Tokens: {result.original_tokens:,} -> {result.compacted_tokens:,} ({pct:.1f}% reduction)",
+            f"  Levels applied: {levels}",
+        ]
+        if result.preserved_items:
+            lines.append(f"  Preserved: {', '.join(result.preserved_items)}")
+        return "\n".join(lines)
+
+    return _handle_compact
+
+
 def setup_default_commands(registry: SlashCommandRegistry, app_instance: Any = None) -> None:
     # 1. Help & Navigation
     registry.register("/help", "List all available slash commands", lambda _: registry.get_help_text())
@@ -40,7 +78,7 @@ def setup_default_commands(registry: SlashCommandRegistry, app_instance: Any = N
     registry.register("/clear", "Clear chat screen history", lambda _: "\n" * 50 + "=== Screen Cleared ===")
     
     # 3. Session & Compaction
-    registry.register("/compact", "Compress session conversation history context", lambda _: "Context compaction is not yet implemented. Track progress at Phase 2.")
+    registry.register("/compact", "Compress session conversation history context", _make_compact_handler(app_instance))
     registry.register("/undo", "Undo last applied file editing patch action", lambda _: app_instance._undo_last_action() if app_instance else "No active application session connected.")
     registry.register("/redo", "Redo last undone file editing patch action", lambda _: app_instance._redo_last_action() if app_instance else "No active application session connected.")
     

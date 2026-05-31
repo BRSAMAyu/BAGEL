@@ -1,3 +1,4 @@
+from bagel.models.circuit_breaker import CircuitBreaker, CircuitOpenError, CircuitState
 from bagel.models.gateway import (
     COUNTERFACTUAL_PRIMING_TEMPLATE,
     PRICING_TABLE,
@@ -5,6 +6,7 @@ from bagel.models.gateway import (
     ROLE_DEFAULT_PROMPTS,
     ChatCompletion,
     ChatMessage,
+    ContextOverflowError,
     MiniMaxProvider,
     MockProvider,
     ModelGateway,
@@ -27,6 +29,10 @@ __all__ = [
     "ROLE_DEFAULT_PROMPTS",
     "ChatCompletion",
     "ChatMessage",
+    "CircuitBreaker",
+    "CircuitOpenError",
+    "CircuitState",
+    "ContextOverflowError",
     "CostAction",
     "CostExceededError",
     "CostGuard",

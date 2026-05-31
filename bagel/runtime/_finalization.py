@@ -11,13 +11,14 @@ if TYPE_CHECKING:
     from bagel.config.loader import BagelConfig
     from bagel.event_store.sqlite_store import SQLiteEventStore
     from bagel.graph.fig_store import FIGStore
-    from bagel.schemas.task import CodingTask, TaskResult
+    from bagel.schemas.task import CodingTask
     from bagel.repo.workspace import Workspace
 
 from bagel.evaluation.patch_quality import analyze_patch_quality
 from bagel.reporting.diagnostics import build_debug_checklist, build_diagnostics_summary
 from bagel.schemas.base import EventType, sha256_text
 from bagel.schemas.feedback import FeedbackNode as _FB
+from bagel.schemas.task import TaskResult
 from pydantic import TypeAdapter
 
 _fb_adapter = TypeAdapter(_FB)

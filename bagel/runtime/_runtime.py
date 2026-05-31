@@ -30,6 +30,7 @@ from bagel.repo.static_analysis import StaticAnalyzer
 from bagel.repo.workspace import Workspace, WorkspaceManager
 from bagel.sandbox.command_runner import LocalSandbox
 from bagel.schemas.action import ActionProposal
+from bagel.schemas.probe import ProbeProposal
 from bagel.schemas.base import EventType, new_id, sha256_text
 from bagel.schemas.belief import BeliefCommit
 from bagel.schemas.bridge import CausalBridgeNode
