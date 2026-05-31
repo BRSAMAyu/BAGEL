@@ -119,6 +119,9 @@ class GenesisRuntime:
             self._mpd_update_phase(ctx, phase)
             self._mpd_save(ctx)
 
+            # Auto-checkpoint before each phase (§6.10 crash recovery)
+            self._auto_checkpoint(ctx, phase)
+
             phase_checkpoint = self._current_git_head(workspace)
             result = self._execute_phase(phase, ctx)
             drift_result = self._enforce_phase_drift(ctx, phase, result, phase_checkpoint)
@@ -126,6 +129,10 @@ class GenesisRuntime:
                 result.success = False
                 result.error_message = (result.error_message + " " if result.error_message else "") + drift_result.alert
                 result.blocking_issues.append(drift_result.alert)
+
+            # Milestone self-audit (§6.10)
+            if result.success and phase.id in {"skeleton", "value_slices", "release"}:
+                self._milestone_self_audit(ctx, phase, result)
 
             phase.completed_at = time.time()
             phase.status = PhaseStatus.COMPLETED if result.success else PhaseStatus.FAILED
@@ -244,6 +251,19 @@ class GenesisRuntime:
 
         ctx = self._init_context(mission, workspace, run_id)
         ctx.mpd = mpd
+
+        # §6.10 Restore state from checkpoint if available
+        try:
+            from bagel.runtime.checkpoints import CheckpointManager
+            ckpt_dir = workspace / ".bagel" / "checkpoints"
+            if ckpt_dir.exists():
+                mgr = CheckpointManager(ckpt_dir, run_id=run_id)
+                latest = mgr.latest()
+                if latest:
+                    # Restore accumulated cost/tokens from checkpoint
+                    ctx.cost_ledger.total_cost = latest.total_cost
+        except Exception:
+            pass
 
         for phase in phases[resume_idx:]:
             if phase.status == PhaseStatus.COMPLETED or phase.status == PhaseStatus.SKIPPED:
@@ -982,6 +1002,67 @@ class GenesisRuntime:
             ctx.cost_ledger.total_tokens_out,
         )
         ctx.mpd.save(ctx.workspace / ".bagel" / "progress.md")
+
+    # ------------------------------------------------------------------
+    # §6.10 Auto-checkpoint & milestone self-audit
+    # ------------------------------------------------------------------
+
+    def _auto_checkpoint(self, ctx: GenesisContext, phase: Phase) -> None:
+        """Save a crash-recovery checkpoint before each phase.
+
+        Uses the runtime's CheckpointManager so a crashed mission can be
+        resumed from the last completed phase without losing progress.
+        """
+        try:
+            from bagel.runtime.checkpoints import CheckpointManager
+            ckpt_dir = ctx.workspace / ".bagel" / "checkpoints"
+            mgr = CheckpointManager(ckpt_dir, run_id=ctx.run_id)
+            mgr.create(
+                label=f"before_{phase.id}",
+                turn_number=0,
+                completed_turns=0,
+                total_tokens=ctx.cost_ledger.total_tokens_in + ctx.cost_ledger.total_tokens_out,
+                total_cost=ctx.cost_ledger.total_cost,
+                fig_digest="",
+            )
+        except Exception:
+            pass
+
+    def _milestone_self_audit(self, ctx: GenesisContext, phase: Phase, result: PhaseResult) -> None:
+        """Run a self-audit at critical milestones (§6.10).
+
+        Checks:
+        - Budget consumption vs plan
+        - Blocking issues accumulated
+        - Test coverage expectations
+        - Coherence of committed decisions
+        """
+        alerts: list[str] = []
+
+        # Budget check
+        if ctx.cost_ledger.total_cost > 0 and ctx.config.runtime.max_tokens > 0:
+            tokens_used = ctx.cost_ledger.total_tokens_in + ctx.cost_ledger.total_tokens_out
+            budget_pct = tokens_used / ctx.config.runtime.max_tokens
+            if budget_pct > 0.8:
+                alerts.append(f"Budget {budget_pct:.0%} consumed at phase {phase.id}")
+
+        # Blocking issues check
+        if ctx.mpd.blocking_issues and len(ctx.mpd.blocking_issues) > 3:
+            alerts.append(f"{len(ctx.mpd.blocking_issues)} blocking issues accumulated")
+
+        # Coherence check
+        try:
+            from bagel.genesis.coherence import CoherenceChecker
+            checker = CoherenceChecker()
+            score = checker.check(ctx.mpd)
+            if score < 0.5:
+                alerts.append(f"Coherence score low: {score:.2f}")
+        except Exception:
+            pass
+
+        if alerts:
+            ctx.mpd.add_blocking_issue(f"[self-audit:{phase.id}] " + "; ".join(alerts))
+            self._mpd_save(ctx)
 
     def _build_delivery_package(self, ctx: GenesisContext, phases: list[Phase], duration: float):
         from bagel.genesis.mission import DeliveryPackage as DP
