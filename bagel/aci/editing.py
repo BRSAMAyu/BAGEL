@@ -39,6 +39,18 @@ class StrReplaceTool(Tool):
         "Indentation and syntax checks are performed; syntax errors cause automatic reversion."
     )
 
+    @property
+    def is_read_only(self) -> bool:
+        return False
+
+    @property
+    def is_concurrency_safe(self) -> bool:
+        return False
+
+    @property
+    def permission_scope(self) -> str:
+        return "workspace"
+
     def run(self, workspace: Path, args: dict[str, Any]) -> ToolResult:
         path_str = args.get("path")
         old_str = args.get("old_str")
@@ -124,6 +136,18 @@ class InsertTool(Tool):
         "Arguments: 'path' (str, required), 'after_line' (int, required, 1-based, use 0 for top), 'new_str' (str, required). "
         "Checks syntax after modification, automatically reverts if syntax is invalid."
     )
+
+    @property
+    def is_read_only(self) -> bool:
+        return False
+
+    @property
+    def is_concurrency_safe(self) -> bool:
+        return False
+
+    @property
+    def permission_scope(self) -> str:
+        return "workspace"
 
     def run(self, workspace: Path, args: dict[str, Any]) -> ToolResult:
         path_str = args.get("path")

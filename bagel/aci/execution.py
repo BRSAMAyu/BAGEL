@@ -60,6 +60,22 @@ class RunTestsTool(Tool):
         "Returns a structured summary of passed/failed tests and parsed traceback failures."
     )
 
+    @property
+    def is_read_only(self) -> bool:
+        return False
+
+    @property
+    def is_concurrency_safe(self) -> bool:
+        return False
+
+    @property
+    def permission_scope(self) -> str:
+        return "workspace"
+
+    @property
+    def timeout_s(self) -> int:
+        return 120
+
     def run(self, workspace: Path, args: dict[str, Any]) -> ToolResult:
         test_file = args.get("test_file")
         test_name = args.get("test_name")
@@ -154,6 +170,22 @@ class RunCommandTool(Tool):
         "Arguments: 'command' (str, required). "
         "Returns stdout, stderr, and exit code. Outputs are truncated to 500 lines maximum."
     )
+
+    @property
+    def is_read_only(self) -> bool:
+        return False
+
+    @property
+    def is_concurrency_safe(self) -> bool:
+        return False
+
+    @property
+    def permission_scope(self) -> str:
+        return "dangerous"
+
+    @property
+    def timeout_s(self) -> int:
+        return 60
 
     def run(self, workspace: Path, args: dict[str, Any]) -> ToolResult:
         command = args.get("command")
