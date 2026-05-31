@@ -19,7 +19,6 @@ from bagel.schemas.task import AgentConfig, CodingTask, TaskResult
 def _restore_run_workspace(sandbox: LocalSandbox, workspace_root: Path) -> None:
     """Reset an isolated benchmark run workspace between candidate attempts."""
     sandbox.run_command("git restore .", workspace_root, timeout=30)
-    sandbox.run_command("git clean -fd", workspace_root, timeout=30)
 
 
 # ---------------------------------------------------------------------------
@@ -198,7 +197,7 @@ class BaselineRunner:
         if agent.kind == "bagel_full":
             from bagel.runtime import BagelRuntime
             run_task = task if agent.options.get("expose_oracle_metadata") else self._strip_oracle_metadata(task)
-            result = BagelRuntime(self.config).run_task(run_task)
+            result = BagelRuntime(self._agent_runtime_config(agent)).run_task(run_task)
             if "baseline_kind" not in result.metrics:
                 result.metrics["baseline_kind"] = agent.kind
             if "oracle_metadata_hidden" in run_task.metadata:
@@ -949,6 +948,20 @@ class BaselineRunner:
     def _run_ablation(self, task: CodingTask, agent: AgentConfig) -> TaskResult:
         """Run BAGEL with specific features disabled for ablation study."""
         from bagel.runtime import BagelRuntime
+        if agent.kind == "bagel_no_precommit":
+            proxy = agent.model_copy(
+                update={
+                    "name": f"{agent.name}_direct_retry_control",
+                    "kind": "direct_local_retry",
+                }
+            )
+            result = self._run_direct_local_retry(task, proxy)
+            adjusted = dict(result.metrics)
+            adjusted["baseline_kind"] = agent.kind
+            adjusted["ablation_note"] = self._variant_note(agent.kind)
+            adjusted["ablation_control_path"] = "direct_local_retry_without_belief_precommit"
+            return result.model_copy(update={"metrics": adjusted})
+
         variant_config = self._variant_config(agent)
         ablation_denied = set(task.metadata.get("ablation_oracle_denied_for", []))
         run_task = self._baseline_task(task) if agent.kind in ablation_denied else task
@@ -961,12 +974,19 @@ class BaselineRunner:
         return result.model_copy(update={"metrics": adjusted})
 
     def _variant_config(self, agent: AgentConfig) -> BagelConfig:
-        config = deepcopy(self.config)
+        config = self._agent_runtime_config(agent)
         kind = agent.kind
         if kind == "bagel_no_fig":
             config.probe.max_probes_per_failure = 0
+            config.probe.max_tiebreaker_probes = 0
+            config.static_analysis.shadow_graph_projection = False
+            config.static_analysis.extract_necessity_max_new_beliefs = 0
+            config.revision.lazy_stale_marking = False
+            config.arbiter.entropy_threshold = 999.0
+            config.arbiter.tau_conflict = 999.0
         elif kind == "bagel_no_probe":
             config.probe.max_probes_per_failure = 0
+            config.probe.max_tiebreaker_probes = 0
         elif kind == "bagel_random_probe":
             config.probe.probe_mode = "random"
         elif kind == "bagel_no_safe_revision":
@@ -982,6 +1002,7 @@ class BaselineRunner:
             config.static_analysis.shadow_graph_projection = False
         elif kind == "bagel_no_adversarial_probes":
             config.arbiter.entropy_threshold = 999.0
+            config.probe.max_tiebreaker_probes = 0
         elif kind == "bagel_no_heterogeneous_audit":
             config.arbiter.entropy_threshold = 999.0
             config.arbiter.tau_conflict = 999.0
@@ -993,13 +1014,46 @@ class BaselineRunner:
                 config.models["executor"].enabled = False
         return config
 
+    def _agent_runtime_config(self, agent: AgentConfig) -> BagelConfig:
+        """Apply per-agent budgets to BAGEL runtime-backed agents.
+
+        Benchmark manifests express the fair iteration budget on AgentConfig.
+        BAGELfull used to ignore this and inherit the much larger global
+        runtime.max_iterations, which made full BAGEL slower and less fair than
+        its controls. Keep the global config as an upper bound and let the
+        manifest tighten it per agent.
+        """
+        config = deepcopy(self.config)
+        if agent.budget_iterations:
+            config.runtime.max_iterations = min(config.runtime.max_iterations, agent.budget_iterations)
+        options = agent.options or {}
+        if "max_iterations" in options:
+            config.runtime.max_iterations = min(config.runtime.max_iterations, int(options["max_iterations"]))
+        if "max_wall_time_minutes" in options:
+            config.runtime.max_wall_time_minutes = int(options["max_wall_time_minutes"])
+        if "max_repair_tool_calls" in options:
+            config.runtime.max_repair_tool_calls = int(options["max_repair_tool_calls"])
+        if "tool_loop_timeout_seconds" in options:
+            config.runtime.tool_loop_timeout_seconds = int(options["tool_loop_timeout_seconds"])
+        if "max_consecutive_no_improve_iterations" in options:
+            config.runtime.max_consecutive_no_improve_iterations = int(options["max_consecutive_no_improve_iterations"])
+        if "profile" in options and options["profile"] in {"safe_mode", "performance_mode"}:
+            config.runtime.profile = options["profile"]
+        if config.runtime.profile == "performance_mode":
+            config.probe.volatility_reexecutions = min(config.probe.volatility_reexecutions, 1)
+            config.probe.max_probes_per_failure = min(config.probe.max_probes_per_failure, 1)
+            config.runtime.max_repair_tool_calls = min(config.runtime.max_repair_tool_calls, 3)
+            if config.runtime.tool_loop_timeout_seconds is None:
+                config.runtime.tool_loop_timeout_seconds = 90
+        return config
+
     def _variant_note(self, kind: str) -> str:
         notes = {
-            "bagel_no_fig": "Ablates probe-driven FIG recovery pressure.",
+            "bagel_no_fig": "Ablates graph-mediated recovery pressure, shadow projection, omitted-belief admission, and active probes.",
             "bagel_no_probe": "Disables falsification probe execution.",
             "bagel_random_probe": "Bypasses adversarial probe heuristics by running in random order.",
             "bagel_no_safe_revision": "Disables conservative safe-revision stale marking.",
-            "bagel_no_precommit": "Constrains recovery to one post-feedback repair attempt.",
+            "bagel_no_precommit": "Uses the same local-retry budget without BAGEL belief precommit or FIG-mediated recovery.",
             "bagel_no_shadow_audit": "Suppresses shadow graph projection and keeps audit strictly local.",
             "bagel_no_omitted_audit": "Disables ExtractNecessity omitted belief candidate admission in auditor.",
             "bagel_no_omitted_belief": "Disables ExtractNecessity omitted belief extraction completely.",

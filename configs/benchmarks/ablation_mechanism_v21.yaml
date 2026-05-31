@@ -29,8 +29,17 @@ agents:
   - name: bagel_no_safe_revision
     kind: bagel_no_safe_revision
     budget_iterations: 3
+  - name: bagel_no_shadow_audit
+    kind: bagel_no_shadow_audit
+    budget_iterations: 3
+  - name: bagel_no_omitted_audit
+    kind: bagel_no_omitted_audit
+    budget_iterations: 3
   - name: bagel_no_omitted_belief
     kind: bagel_no_omitted_belief
+    budget_iterations: 3
+  - name: bagel_no_heterogeneous_audit
+    kind: bagel_no_heterogeneous_audit
     budget_iterations: 3
   - name: bagel_no_counterfactual_priming
     kind: bagel_no_counterfactual_priming

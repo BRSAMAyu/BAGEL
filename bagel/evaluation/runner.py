@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import signal
 import tempfile
 import traceback
+import time
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +46,70 @@ def _run_with_timeout(fn, timeout_seconds: int):
     if error_container:
         raise error_container[0]
     return result_container[0]
+
+
+def _agent_process_worker(
+    config_payload: dict[str, Any],
+    task_payload: dict[str, Any],
+    agent_payload: dict[str, Any],
+    queue: Any,
+) -> None:
+    """Run one task x agent pair in a child process and serialize the result."""
+    try:
+        config = BagelConfig.model_validate(config_payload)
+        task = CodingTask.model_validate(task_payload)
+        agent = AgentConfig.model_validate(agent_payload)
+        result = BaselineRunner(config).run(task, agent)
+        queue.put({"ok": True, "result": result.model_dump(mode="json")})
+    except BaseException as exc:
+        queue.put(
+            {
+                "ok": False,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+                "traceback": traceback.format_exc()[-4000:],
+            }
+        )
+
+
+def run_agent_with_process_timeout(
+    config: BagelConfig,
+    task: CodingTask,
+    agent: AgentConfig,
+    timeout_seconds: int,
+) -> TaskResult:
+    """Run one task x agent pair in a killable child process."""
+    import multiprocessing as mp
+    import queue as queue_module
+
+    ctx = mp.get_context("spawn" if platform.system() == "Windows" else "fork")
+    queue = ctx.Queue(maxsize=1)
+    process = ctx.Process(
+        target=_agent_process_worker,
+        args=(
+            config.model_dump(mode="json"),
+            task.model_dump(mode="json"),
+            agent.model_dump(mode="json"),
+            queue,
+        ),
+        daemon=True,
+    )
+    process.start()
+    process.join(timeout_seconds)
+    if process.is_alive():
+        process.terminate()
+        process.join(5)
+        if process.is_alive():
+            process.kill()
+            process.join(2)
+        raise _TimeoutError(f"Run exceeded {timeout_seconds}s timeout")
+    try:
+        payload = queue.get_nowait()
+    except queue_module.Empty:
+        raise RuntimeError(f"Child process exited with code {process.exitcode} without result")
+    if payload.get("ok"):
+        return TaskResult.model_validate(payload["result"])
+    raise RuntimeError(f"{payload.get('error_type')}: {payload.get('error')}")
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -88,6 +154,109 @@ class ExperimentRunner:
                 except Exception:
                     pass
 
+    def _run_one(self, task: CodingTask, agent: AgentConfig, timeout_seconds: int) -> TaskResult:
+        """Run one task x agent pair with a hard timeout boundary."""
+        if os.environ.get("BAGEL_EXPERIMENT_INLINE_RUNNER") == "1":
+            return _run_with_timeout(
+                lambda t=task, a=agent: self.baselines.run(t, a),
+                timeout_seconds=timeout_seconds,
+            )
+        return run_agent_with_process_timeout(self.config, task, agent, timeout_seconds)
+
+    def _write_suite_manifest(self, output_path: Path, tasks: list[CodingTask], agents: list[AgentConfig]) -> None:
+        import subprocess
+
+        try:
+            git_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=Path.cwd(),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout.strip()
+        except Exception:
+            git_sha = ""
+        executor = self.config.models.get("executor")
+        manifest = {
+            "manifest_version": 2,
+            "created_at_unix": int(time.time()),
+            "git_sha": git_sha,
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+            "output_path": str(output_path),
+            "task_count": len(tasks),
+            "agent_count": len(agents),
+            "tasks": [task.task_id for task in tasks],
+            "agents": [agent.model_dump(mode="json") for agent in agents],
+            "runtime_budget": self.config.runtime.model_dump(mode="json"),
+            "probe_budget": self.config.probe.model_dump(mode="json"),
+            "executor_model": executor.model_dump(mode="json") if executor else None,
+        }
+        (output_path.parent / "manifest.json").write_text(
+            json.dumps(manifest, indent=2, sort_keys=True, default=str),
+            encoding="utf-8",
+        )
+
+    @staticmethod
+    def _sidecar_paths(output_path: Path) -> dict[str, Path]:
+        return {
+            "task_records": output_path.parent / "task_records.jsonl",
+            "failures": output_path.parent / "failures.jsonl",
+            "costs": output_path.parent / "costs.jsonl",
+        }
+
+    @staticmethod
+    def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, sort_keys=True, default=str) + "\n")
+
+    def _reset_sidecars(self, output_path: Path, existing_results: list[TaskResult] | None = None) -> None:
+        paths = self._sidecar_paths(output_path)
+        for path in paths.values():
+            path.write_text("", encoding="utf-8")
+        for index, result in enumerate(existing_results or [], start=1):
+            self._record_sidecars(output_path, result, index, resumed=True)
+
+    def _record_sidecars(self, output_path: Path, result: TaskResult, run_index: int, *, resumed: bool = False) -> None:
+        paths = self._sidecar_paths(output_path)
+        kind = result.metrics.get("baseline_kind") or "bagel_full"
+        record = {
+            "run_index": run_index,
+            "run_id": result.run_id,
+            "task_id": result.task_id,
+            "agent": kind,
+            "success": result.success,
+            "exit_reason": result.metrics.get("exit_reason"),
+            "timeout": bool(result.metrics.get("timeout")),
+            "error": result.metrics.get("error"),
+            "wall_clock_time": result.metrics.get("wall_clock_time", 0.0),
+            "iterations": result.metrics.get("iterations", 0),
+            "tool_call_count": result.metrics.get("tool_call_count", 0),
+            "token_in": result.metrics.get("token_in", 0),
+            "token_out": result.metrics.get("token_out", 0),
+            "token_cost": result.metrics.get("token_cost", 0),
+            "model_cost_usd": result.metrics.get("model_cost_usd", 0.0),
+            "patch_chars": len(result.final_patch or ""),
+            "report_path": result.report_path,
+            "events_path": result.events_path,
+            "resumed_from_checkpoint": resumed,
+        }
+        self._append_jsonl(paths["task_records"], record)
+        self._append_jsonl(
+            paths["costs"],
+            {
+                "run_id": result.run_id,
+                "task_id": result.task_id,
+                "agent": kind,
+                "token_in": record["token_in"],
+                "token_out": record["token_out"],
+                "token_cost": record["token_cost"],
+                "model_cost_usd": record["model_cost_usd"],
+            },
+        )
+        if not result.success or record["timeout"] or record["error"]:
+            self._append_jsonl(paths["failures"], record)
+
     def run_suite(
         self,
         tasks: list[CodingTask],
@@ -106,6 +275,7 @@ class ExperimentRunner:
 
         # Load checkpoint
         if output_path:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
             checkpoint_path = output_path.parent / f"{output_path.stem}_checkpoint.json"
             if checkpoint_path.exists():
                 try:
@@ -119,6 +289,8 @@ class ExperimentRunner:
                     print(f"Resumed from checkpoint: {len(results)} completed, {total - len(results)} remaining")
                 except Exception:
                     results = []
+            self._write_suite_manifest(output_path, tasks, agents)
+            self._reset_sidecars(output_path, results)
 
         run_idx = len(results)
         for task in tasks:
@@ -128,11 +300,8 @@ class ExperimentRunner:
                     continue
                 run_idx += 1
                 try:
-                    per_run_timeout = 300  # 5 minutes per task×agent run
-                    res = _run_with_timeout(
-                        lambda t=task, a=agent: self.baselines.run(t, a),
-                        timeout_seconds=per_run_timeout,
-                    )
+                    per_run_timeout = int(agent.options.get("timeout_seconds", 300))
+                    res = self._run_one(task, agent, timeout_seconds=per_run_timeout)
                 except _TimeoutError:
                     run_id_for_err = f"timeout_{task.task_id}_{agent.kind}"
                     res = TaskResult(
@@ -155,6 +324,8 @@ class ExperimentRunner:
                     )
                 results.append(res)
                 print(f"[{run_idx}/{total}] {task.task_id} / {agent.kind}: success={res.success}")
+                if output_path:
+                    self._record_sidecars(output_path, res, run_idx)
 
                 # Clean up only this completed run's workspace.  Never scan the
                 # global runs directory while other shard processes may be live.

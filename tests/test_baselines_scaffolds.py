@@ -6,7 +6,7 @@ import pytest
 
 from bagel.config.loader import BagelConfig
 from bagel.evaluation.baselines import BaselineRunner
-from bagel.schemas.task import AgentConfig, CodingTask
+from bagel.schemas.task import AgentConfig, CodingTask, TaskResult
 
 
 @pytest.fixture
@@ -72,10 +72,11 @@ def test_scaffold_baselines_dispatch(mock_repo_path):
 def test_bagel_full_hides_oracle_metadata_by_default(mock_repo_path, monkeypatch):
     runner = BaselineRunner(BagelConfig())
     seen_metadata = {}
+    seen_config = {}
 
     class DummyRuntime:
         def __init__(self, config):
-            pass
+            seen_config["max_iterations"] = config.runtime.max_iterations
 
         def run_task(self, task):
             seen_metadata.update(task.metadata)
@@ -105,9 +106,10 @@ def test_bagel_full_hides_oracle_metadata_by_default(mock_repo_path, monkeypatch
         },
     )
 
-    result = runner.run(task, AgentConfig(name="bagel", kind="bagel_full"))
+    result = runner.run(task, AgentConfig(name="bagel", kind="bagel_full", budget_iterations=2))
 
     assert result.metrics["oracle_metadata_hidden"] is True
+    assert seen_config["max_iterations"] == 2
     assert "repair_patch" not in seen_metadata
     assert "baseline_naive_patch" not in seen_metadata
     assert "expected_faulty_belief" not in seen_metadata
@@ -118,10 +120,12 @@ def test_bagel_full_hides_oracle_metadata_by_default(mock_repo_path, monkeypatch
 def test_bagel_full_can_expose_oracle_metadata_for_controlled_validation(mock_repo_path, monkeypatch):
     runner = BaselineRunner(BagelConfig())
     seen_metadata = {}
+    seen_config = {}
 
     class DummyRuntime:
         def __init__(self, config):
-            pass
+            seen_config["profile"] = config.runtime.profile
+            seen_config["max_repair_tool_calls"] = config.runtime.max_repair_tool_calls
 
         def run_task(self, task):
             seen_metadata.update(task.metadata)
@@ -150,8 +154,59 @@ def test_bagel_full_can_expose_oracle_metadata_for_controlled_validation(mock_re
         AgentConfig(
             name="bagel",
             kind="bagel_full",
-            options={"expose_oracle_metadata": True},
+            options={
+                "expose_oracle_metadata": True,
+                "profile": "performance_mode",
+                "max_repair_tool_calls": 2,
+            },
         ),
     )
 
     assert seen_metadata["repair_patch"] == "oracle"
+    assert seen_config["profile"] == "performance_mode"
+    assert seen_config["max_repair_tool_calls"] == 2
+
+
+def test_no_precommit_ablation_uses_direct_retry_control(mock_repo_path, monkeypatch):
+    runner = BaselineRunner(BagelConfig())
+    seen = {}
+
+    def fake_direct_retry(self, task, agent):
+        seen["kind"] = agent.kind
+        return TaskResult(
+            run_id="run_direct",
+            task_id=task.task_id,
+            success=False,
+            final_patch="",
+            metrics={"baseline_kind": agent.kind},
+        )
+
+    monkeypatch.setattr(BaselineRunner, "_run_direct_local_retry", fake_direct_retry)
+    task = CodingTask(
+        name="no_precommit_task",
+        description="Fix task",
+        repo_path=str(mock_repo_path),
+        target_files=["src/core.py"],
+        test_command="git status",
+    )
+
+    result = runner.run(task, AgentConfig(name="ablate", kind="bagel_no_precommit", budget_iterations=3))
+
+    assert seen["kind"] == "direct_local_retry"
+    assert result.metrics["baseline_kind"] == "bagel_no_precommit"
+    assert result.metrics["ablation_control_path"] == "direct_local_retry_without_belief_precommit"
+
+
+def test_no_fig_ablation_is_stronger_than_no_probe():
+    runner = BaselineRunner(BagelConfig())
+
+    no_fig = runner._variant_config(AgentConfig(name="no_fig", kind="bagel_no_fig"))
+    no_probe = runner._variant_config(AgentConfig(name="no_probe", kind="bagel_no_probe"))
+
+    assert no_fig.probe.max_probes_per_failure == 0
+    assert no_fig.probe.max_tiebreaker_probes == 0
+    assert no_fig.static_analysis.shadow_graph_projection is False
+    assert no_fig.static_analysis.extract_necessity_max_new_beliefs == 0
+    assert no_fig.arbiter.entropy_threshold == 999.0
+    assert no_probe.probe.max_probes_per_failure == 0
+    assert no_probe.static_analysis.shadow_graph_projection is True

@@ -111,3 +111,44 @@ def test_workspace_cleanup_is_scoped_to_completed_result(tmp_path):
     assert not (completed / "shadow_worktrees").exists()
     assert (active / "workspace").exists()
     assert (active / "shadow_worktrees").exists()
+
+
+def test_run_suite_writes_iclr_sidecars(tmp_path, monkeypatch):
+    monkeypatch.setenv("BAGEL_EXPERIMENT_INLINE_RUNNER", "1")
+    runner = ExperimentRunner()
+
+    task = CodingTask(name="task1", repo_path=tmp_path, test_command="pytest", description="desc1")
+    agent = AgentConfig(name="single", kind="single_pass")
+    result = TaskResult(
+        run_id="run_1",
+        task_id=task.task_id,
+        success=False,
+        final_patch="",
+        metrics={
+            "baseline_kind": "single_pass",
+            "timeout": True,
+            "token_in": 10,
+            "token_out": 5,
+            "token_cost": 15,
+            "model_cost_usd": 0.01,
+        },
+    )
+    runner.baselines.run = MagicMock(return_value=result)
+
+    output = tmp_path / "experiment_report.json"
+    report = runner.run_suite([task], [agent], output)
+
+    assert len(report.results) == 1
+    assert (tmp_path / "manifest.json").exists()
+    assert (tmp_path / "task_records.jsonl").exists()
+    assert (tmp_path / "failures.jsonl").exists()
+    assert (tmp_path / "costs.jsonl").exists()
+
+    task_record = json.loads((tmp_path / "task_records.jsonl").read_text(encoding="utf-8").strip())
+    failure_record = json.loads((tmp_path / "failures.jsonl").read_text(encoding="utf-8").strip())
+    cost_record = json.loads((tmp_path / "costs.jsonl").read_text(encoding="utf-8").strip())
+
+    assert task_record["agent"] == "single_pass"
+    assert task_record["timeout"] is True
+    assert failure_record["run_id"] == "run_1"
+    assert cost_record["token_cost"] == 15

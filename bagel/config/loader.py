@@ -23,6 +23,10 @@ class RuntimeConfig(StrictBaseModel):
     max_auditor_calls_per_cycle: int = 2
     gamma_fig_warning_threshold: float = 1.0
     container_isolation: bool = False
+    max_repair_tool_calls: int = 5
+    tool_loop_timeout_seconds: int | None = None
+    enable_no_progress_early_stop: bool = True
+    max_consecutive_no_improve_iterations: int = 2
 
 
 class ArbiterConfig(StrictBaseModel):

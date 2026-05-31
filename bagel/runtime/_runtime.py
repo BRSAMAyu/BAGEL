@@ -465,6 +465,8 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
                             self._event(store, run_id, task.task_id, fig, EventType.BeliefSurvived, {"belief": survived.model_dump(mode="json"), "reason": "broader_retry_success"}, actor="runtime")
                     done = True
                     continue
+                if self._should_stop_for_no_progress(store, run_id, task, fig, metrics):
+                    break
                 continue
 
             if decision.decision == "mark_stale":
@@ -482,6 +484,8 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
                     metrics["recovery_after_first_failure"] = True
                     self._mark_all_survived(store, run_id, task, fig, reason="stale_recovery_success")
                     done = True
+                elif self._should_stop_for_no_progress(store, run_id, task, fig, metrics):
+                    break
                 continue
 
             # revise_belief or request_probe (which was already handled inside
@@ -495,6 +499,8 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
                 self._mark_all_survived(store, run_id, task, fig, reason="repair_success")
                 done = True
                 continue
+            if self._should_stop_for_no_progress(store, run_id, task, fig, metrics):
+                break
 
             self._event(store, run_id, task.task_id, fig, EventType.IterationEnded, {"iteration": iteration, "decision": decision.decision, "feedback_result": feedback.result}, actor="runtime")
 
@@ -569,8 +575,11 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
 
             repair_action = augmented_executor.propose_repair_with_tools(
                 task, target_belief, workspace.root, tools, context_manager,
-                max_tool_calls=5,
-                timeout_seconds=max(60, self.config.runtime.max_wall_time_minutes * 60 / max(self.config.runtime.max_iterations, 1)),
+                max_tool_calls=self.config.runtime.max_repair_tool_calls,
+                timeout_seconds=(
+                    self.config.runtime.tool_loop_timeout_seconds
+                    or max(60, self.config.runtime.max_wall_time_minutes * 60 / max(self.config.runtime.max_iterations, 1))
+                ),
             )
         repair_action = self._materialize_action(repair_action, workspace, target_belief)
 
@@ -668,6 +677,37 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
             if prev_units == curr_units or ifs < 0.01:
                 metrics["wasted_retries"] = metrics.get("wasted_retries", 0) + 1
         return feedback
+
+    def _should_stop_for_no_progress(
+        self,
+        store: SQLiteEventStore,
+        run_id: str,
+        task: CodingTask,
+        fig: FIGStore,
+        metrics: dict[str, Any],
+    ) -> bool:
+        """Stop expensive recovery loops once empirical feedback stops moving."""
+        if not self.config.runtime.enable_no_progress_early_stop:
+            return False
+        limit = max(1, self.config.runtime.max_consecutive_no_improve_iterations)
+        wasted = metrics.get("wasted_retries", 0)
+        total = metrics.get("total_retries", 0)
+        if total < limit or wasted < limit:
+            return False
+        ratio = wasted / max(1, total)
+        if ratio < 0.95:
+            return False
+        metrics["exit_reason"] = "no_progress_early_stop"
+        self._event(
+            store,
+            run_id,
+            task.task_id,
+            fig,
+            EventType.BudgetExhausted,
+            {"reason": "no_progress", "wasted_retries": wasted, "total_retries": total, "ratio": ratio},
+            actor="runtime",
+        )
+        return True
 
     def _route_model_config(
         self,
@@ -1184,4 +1224,3 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
             bridge_score=weight,
             freshness=1.0,
         )
-

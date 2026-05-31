@@ -5,6 +5,11 @@ runtime:
   snapshot_isolation: true
   runs_dir: runs
   meta_budget_fraction: 0.10
+  profile: performance_mode
+  max_repair_tool_calls: 3
+  tool_loop_timeout_seconds: 90
+  enable_no_progress_early_stop: true
+  max_consecutive_no_improve_iterations: 2
 
 arbiter:
   theta_low: 0.5
@@ -15,11 +20,11 @@ arbiter:
   tau_conflict: 1.5
 
 probe:
-  max_probes_per_failure: 2
+  max_probes_per_failure: 1
   timeout_seconds: 30
   require_sanity_check: true
   preflight_type_profiling: true
-  volatility_reexecutions: 2
+  volatility_reexecutions: 1
   max_tiebreaker_probes: 1
 
 revision:
