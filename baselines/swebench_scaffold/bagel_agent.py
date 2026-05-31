@@ -65,7 +65,8 @@ class BAGELAgent(DefaultAgent):
             "  falsification_condition: <what_failing_feedback_would_disprove_this>\n"
             "```\n"
         )
-        self.config.system_template += instruction
+        if "[BAGEL POLICY]" not in self.config.system_template:
+            self.config.system_template += instruction
         return super().run(task, **kwargs)
 
     def execute_actions(self, message: dict) -> list[dict]:
@@ -119,6 +120,7 @@ class BAGELAgent(DefaultAgent):
                 raw_output_ref=str(last_action.action_id),
                 signal_quality="valid_signal",
                 observed_summary=combined_output[:4000],
+                related_actions=[action.action_id for action in action_nodes],
             )
             self.fig.add_feedback(feedback)
 

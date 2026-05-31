@@ -70,9 +70,9 @@ config.models["summarizer"] = glm_config
 config.models["report_writer"] = glm_config
 
 # Tight runtime limits for faster ablation runs
-config.runtime.max_iterations = 2
-config.runtime.max_wall_time_minutes = 3
-config.probe.timeout_seconds = 20
+config.runtime.max_iterations = 1
+config.runtime.max_wall_time_minutes = 15
+config.probe.timeout_seconds = 30
 
 # Output
 output_dir = PROJECT_ROOT / "runs" / "glm_ablation_21tasks"
@@ -125,7 +125,7 @@ def _run_with_timeout(runner, task, agent, timeout_s=300):
 runner = BaselineRunner(config)
 total = len(tasks) * len(ABLATION_KINDS)
 run_idx = len(all_results)
-PER_RUN_TIMEOUT = 300  # 5 minutes per run
+PER_RUN_TIMEOUT = 900  # 15 minutes per run
 
 print(f"\n{'='*70}", flush=True)
 print(f"Starting: {len(tasks)} tasks x {len(ABLATION_KINDS)} agents = {total} runs", flush=True)

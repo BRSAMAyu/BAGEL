@@ -34,17 +34,29 @@ def replay_to_state(events_path: Path, run_id: str | None = None) -> FIGStore:
         for event in store.list_events(run_id=run_id):
             payload = event.payload
             if event.event_type == "BeliefCommitted":
-                fig.add_belief(BeliefCommit.model_validate(payload))
+                allowed = set(BeliefCommit.model_fields.keys())
+                filtered = {k: v for k, v in payload.items() if k in allowed}
+                fig.add_belief(BeliefCommit.model_validate(filtered))
             elif event.event_type in {"BeliefRevised", "BeliefStaled", "BeliefRetired"} and payload.get("belief"):
-                fig.update_belief(BeliefCommit.model_validate(payload["belief"]))
+                allowed = set(BeliefCommit.model_fields.keys())
+                filtered = {k: v for k, v in payload["belief"].items() if k in allowed}
+                fig.update_belief(BeliefCommit.model_validate(filtered))
             elif event.event_type == "BeliefSurvived" and payload.get("belief"):
-                fig.update_belief(BeliefCommit.model_validate(payload["belief"]))
+                allowed = set(BeliefCommit.model_fields.keys())
+                filtered = {k: v for k, v in payload["belief"].items() if k in allowed}
+                fig.update_belief(BeliefCommit.model_validate(filtered))
             elif event.event_type in {"ActionProposed", "ActionRegenerated"}:
-                fig.add_action(ActionProposal.model_validate(payload))
+                allowed = set(ActionProposal.model_fields.keys())
+                filtered = {k: v for k, v in payload.items() if k in allowed}
+                fig.add_action(ActionProposal.model_validate(filtered))
             elif event.event_type == "ProbeProposed":
-                fig.add_probe(ProbeProposal.model_validate(payload))
+                allowed = set(ProbeProposal.model_fields.keys())
+                filtered = {k: v for k, v in payload.items() if k in allowed}
+                fig.add_probe(ProbeProposal.model_validate(filtered))
             elif event.event_type == "FeedbackReceived":
-                fig.add_feedback(FeedbackNode.model_validate(payload))
+                allowed = set(FeedbackNode.model_fields.keys())
+                filtered = {k: v for k, v in payload.items() if k in allowed}
+                fig.add_feedback(FeedbackNode.model_validate(filtered))
         return fig
     finally:
         store.close()

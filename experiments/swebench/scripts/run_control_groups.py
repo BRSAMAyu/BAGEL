@@ -11,6 +11,7 @@ import json
 import argparse
 import logging
 from pathlib import Path
+from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parents[3]))
 sys.path.append(str(Path(__file__).resolve().parents[3] / "baselines" / "swebench_scaffold" / "mini-swe-agent-repo" / "src"))
@@ -38,6 +39,36 @@ AGENT_CONFIG = {
 MODEL_CONFIG_TEMPLATE = {
     "model_class": "litellm",
 }
+
+
+def _load_instances(instances_path: str) -> list[dict[str, Any]]:
+    """Load SWE-bench instances from JSON array or JSONL."""
+    path = Path(instances_path)
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        data = json.loads(text)
+        if not isinstance(data, list):
+            raise ValueError(f"Expected JSON list in {instances_path}")
+        return data
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+
+
+def _prepare_output_files(output_path: str, append: bool) -> tuple[Path, Path, Path]:
+    predictions_path = Path(output_path)
+    predictions_path.parent.mkdir(parents=True, exist_ok=True)
+    task_records_path = predictions_path.with_name(predictions_path.stem + "_task_records.jsonl")
+    failures_path = predictions_path.with_name(predictions_path.stem + "_failures.jsonl")
+    if not append:
+        for path in (predictions_path, task_records_path, failures_path):
+            path.write_text("", encoding="utf-8")
+    return predictions_path, task_records_path, failures_path
 
 
 def _run_single_baseline(
@@ -86,17 +117,18 @@ def run_baseline_batch(
     baseline_type: str,
     model_name: str,
     output_path: str,
+    *,
+    append: bool = False,
 ) -> None:
     logger.info(f"Loading task instances from: {instances_path}")
     if not os.path.exists(instances_path):
         logger.error(f"Instances path {instances_path} does not exist!")
         sys.exit(1)
 
-    with open(instances_path, "r") as f:
-        instances = json.load(f)
+    instances = _load_instances(instances_path)
 
     logger.info(f"Found {len(instances)} tasks to evaluate with baseline: {baseline_type}")
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    predictions_path, task_records_path, failures_path = _prepare_output_files(output_path, append)
 
     model_config = {**MODEL_CONFIG_TEMPLATE, "model_name": model_name}
 
@@ -118,6 +150,7 @@ def run_baseline_batch(
         error_msg = ""
         cost = 0.0
 
+        env = None
         try:
             model = get_model(config=model_config)
             env = get_environment(env_config)
@@ -128,16 +161,17 @@ def run_baseline_batch(
                 AGENT_CONFIG,
             )
 
-            try:
-                env.cleanup()
-            except Exception:
-                pass
-
         except Exception as e:
             exit_status = type(e).__name__
             error_msg = str(e)
             n_failures += 1
             logger.error(f"Failed {inst_id} [{baseline_type}]: {e}")
+        finally:
+            if env is not None:
+                try:
+                    env.cleanup()
+                except Exception:
+                    pass
 
         pred_line = {
             "instance_id": inst_id,
@@ -149,8 +183,29 @@ def run_baseline_batch(
         if error_msg:
             pred_line["error"] = error_msg[:500]
 
-        with open(output_path, "a") as out_f:
-            out_f.write(json.dumps(pred_line) + "\n")
+        task_record = {
+            **pred_line,
+            "agent": baseline_type,
+            "image": image_name,
+            "task_index": idx,
+            "problem_statement_chars": len(inst.get("problem_statement", "")),
+            "patch_chars": len(patch_text),
+        }
+
+        _append_jsonl(predictions_path, pred_line)
+        _append_jsonl(task_records_path, task_record)
+        if error_msg:
+            _append_jsonl(
+                failures_path,
+                {
+                    "instance_id": inst_id,
+                    "agent": baseline_type,
+                    "stage": "generation",
+                    "exit_status": exit_status,
+                    "error": error_msg[:2000],
+                    "image": image_name,
+                },
+            )
 
         logger.info(f"  {inst_id}: status={exit_status}, cost=${cost:.4f}")
 
@@ -163,10 +218,11 @@ def main():
     parser.add_argument("--baseline", type=str, choices=["vanilla", "react", "reflexion", "best_of_n"], required=True)
     parser.add_argument("--model", type=str, default="claude-3-5-sonnet")
     parser.add_argument("--output", type=str, default="experiments/swebench/predictions/baseline_predictions.jsonl")
+    parser.add_argument("--append", action="store_true", help="Append to existing JSONL outputs instead of overwriting them")
 
     args = parser.parse_args()
     output_enriched = args.output.replace(".jsonl", f"_{args.baseline}.jsonl")
-    run_baseline_batch(args.instances, args.baseline, args.model, output_enriched)
+    run_baseline_batch(args.instances, args.baseline, args.model, output_enriched, append=args.append)
 
 
 if __name__ == "__main__":

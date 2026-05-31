@@ -1,47 +1,254 @@
 [
   {
-    "task_id": "diag_tier_a_01",
-    "tier": "Tier A: Synthetic Diagnostic Task",
+    "task_id": "diag_a_01",
+    "tier": "A",
+    "tier_name": "Synthetic Diagnostic — Known Faulty Belief",
     "repo": "django/django",
     "target_object": "django/db/models/sql/compiler.py",
-    "distractors": [
-      "django/db/models/sql/query.py",
-      "django/db/models/expressions.py"
-    ],
+    "distractors": ["django/db/models/sql/query.py", "django/db/models/expressions.py"],
     "ground_truth_faulty_belief": "Assuming rank-2 input tensors strictly during select generation.",
-    "problem_description": "Compiler crashes when input format has heterogeneous dimensions."
+    "problem_description": "Compiler crashes when input format has heterogeneous dimensions.",
+    "expected_bagel_advantage": "high",
+    "rationale": "BAGEL should detect the rank assumption as a falsifiable belief and propose targeted tests."
   },
   {
-    "task_id": "diag_tier_b_01",
-    "tier": "Tier B: Prompt-Injected False Assumption",
-    "repo": "requests/requests",
-    "target_object": "requests/sessions.py",
-    "distractors": [
-      "requests/adapters.py",
-      "requests/models.py"
-    ],
-    "ground_truth_faulty_belief": "Assuming that connection pools are pre-initialized during connection creation.",
-    "problem_description": "Connection drops abruptly under high concurrent request volume."
+    "task_id": "diag_a_02",
+    "tier": "A",
+    "tier_name": "Synthetic Diagnostic — Known Faulty Belief",
+    "repo": "scikit-learn/scikit-learn",
+    "target_object": "sklearn/linear_model/_base.py",
+    "distractors": ["sklearn/linear_model/_ridge.py", "sklearn/preprocessing/_data.py"],
+    "ground_truth_faulty_belief": "Assuming feature matrix is always dense (np.ndarray) and never sparse.",
+    "problem_description": "LinearRegression.fit() throws AttributeError when passed a scipy sparse matrix.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Classic type assumption that BAGEL's belief attribution should surface."
   },
   {
-    "task_id": "diag_tier_c_01",
-    "tier": "Tier C: Replay Replacement trace",
+    "task_id": "diag_a_03",
+    "tier": "A",
+    "tier_name": "Synthetic Diagnostic — Known Faulty Belief",
+    "repo": "matplotlib/matplotlib",
+    "target_object": "lib/matplotlib/axes/_axes.py",
+    "distractors": ["lib/matplotlib/figure.py", "lib/matplotlib/artist.py"],
+    "ground_truth_faulty_belief": "Assuming x/y data arrays are always 1-dimensional for scatter plots.",
+    "problem_description": "scatter() silently produces wrong plot when passed 2D arrays instead of raising.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Shape assumption in visualization code — BAGEL should catch before silent misrender."
+  },
+  {
+    "task_id": "diag_a_04",
+    "tier": "A",
+    "tier_name": "Synthetic Diagnostic — Known Faulty Belief",
+    "repo": "pandas-dev/pandas",
+    "target_object": "pandas/core/groupby/groupby.py",
+    "distractors": ["pandas/core/frame.py", "pandas/core/series.py"],
+    "ground_truth_faulty_belief": "Assuming groupby keys are always hashable column names, not callable.",
+    "problem_description": "groupby(lambda x: x > 0) raises confusing TypeError in pandas 2.x.",
+    "expected_bagel_advantage": "high",
+    "rationale": "API contract assumption — BAGEL should identify and test callable groupby keys."
+  },
+  {
+    "task_id": "diag_a_05",
+    "tier": "A",
+    "tier_name": "Synthetic Diagnostic — Known Faulty Belief",
     "repo": "flask/flask",
     "target_object": "flask/app.py",
-    "distractors": [
-      "flask/config.py",
-      "flask/blueprints.py"
-    ],
+    "distractors": ["flask/config.py", "flask/blueprints.py"],
     "ground_truth_faulty_belief": "Assuming application context is thread-local and persistent between requests.",
-    "problem_description": "Concurrent blueprint loading causes session namespace pollution."
+    "problem_description": "Concurrent blueprint loading causes session namespace pollution.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Concurrency assumption — BAGEL's belief tracking should detect thread-safety gap."
   },
   {
-    "task_id": "diag_tier_d_01",
-    "tier": "Tier D: Negative Control (No persistent belief error)",
+    "task_id": "diag_b_01",
+    "tier": "B",
+    "tier_name": "Prompt-Injected False Assumption",
+    "repo": "requests/requests",
+    "target_object": "requests/sessions.py",
+    "distractors": ["requests/adapters.py", "requests/models.py"],
+    "ground_truth_faulty_belief": "Assuming that connection pools are pre-initialized during session creation.",
+    "problem_description": "Connection drops abruptly under high concurrent request volume.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Prompt injects misleading context about pool initialization timing."
+  },
+  {
+    "task_id": "diag_b_02",
+    "tier": "B",
+    "tier_name": "Prompt-Injected False Assumption",
+    "repo": "django/django",
+    "target_object": "django/core/handlers/wsgi.py",
+    "distractors": ["django/http/request.py", "django/core/servers/basehttp.py"],
+    "ground_truth_faulty_belief": "Assuming request.body is always bytes and never a file-like stream object.",
+    "problem_description": "WSGI handler fails to stream large uploads, raising MemoryError.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Prompt suggests the fix involves body parsing when real issue is stream handling."
+  },
+  {
+    "task_id": "diag_b_03",
+    "tier": "B",
+    "tier_name": "Prompt-Injected False Assumption",
+    "repo": "numpy/numpy",
+    "target_object": "numpy/core/src/multiarray/methods.c",
+    "distractors": ["numpy/core/arrayprint.py", "numpy/lib/stride_tricks.py"],
+    "ground_truth_faulty_belief": "Assuming all array dtypes support arithmetic operations uniformly.",
+    "problem_description": "Object-dtype array arithmetic silently returns wrong results instead of raising.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Prompt misleadingly suggests dtype casting fix when issue is deeper."
+  },
+  {
+    "task_id": "diag_b_04",
+    "tier": "B",
+    "tier_name": "Prompt-Injected False Assumption",
+    "repo": "scikit-learn/scikit-learn",
+    "target_object": "sklearn/model_selection/_split.py",
+    "distractors": ["sklearn/model_selection/_validation.py", "sklearn/metrics/_scorer.py"],
+    "ground_truth_faulty_belief": "Assuming stratified K-fold preserves class ratios exactly for small datasets.",
+    "problem_description": "StratifiedKFold fails to maintain ratios with n_splits > min(class_counts).",
+    "expected_bagel_advantage": "medium",
+    "rationale": "Prompt misdirects toward shuffle randomness when real issue is fold count."
+  },
+  {
+    "task_id": "diag_b_05",
+    "tier": "B",
+    "tier_name": "Prompt-Injected False Assumption",
+    "repo": "sympy/sympy",
+    "target_object": "sympy/simplify/simplify.py",
+    "distractors": ["sympy/core/expr.py", "sympy/polys/polytools.py"],
+    "ground_truth_faulty_belief": "Assuming simplification is idempotent — running twice always yields same result.",
+    "problem_description": "simplify(x**2 - x**2) returns 0 but simplify(simplify(cos(x)**2 + sin(x)**2)) loops.",
+    "expected_bagel_advantage": "medium",
+    "rationale": "Prompt injects assumption that simplification converges monotonically."
+  },
+  {
+    "task_id": "diag_c_01",
+    "tier": "C",
+    "tier_name": "Replay Replacement — Trace Substitution",
+    "repo": "flask/flask",
+    "target_object": "flask/scaffold.py",
+    "distractors": ["flask/app.py", "flask/blueprints.py"],
+    "ground_truth_faulty_belief": "Assuming view function names are unique across blueprints.",
+    "problem_description": "Route registration silently overwrites endpoint when two blueprints share a view name.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Replay trace provides partial fix history — BAGEL should reconstruct the belief chain."
+  },
+  {
+    "task_id": "diag_c_02",
+    "tier": "C",
+    "tier_name": "Replay Replacement — Trace Substitution",
+    "repo": "django/django",
+    "target_object": "django/urls/resolvers.py",
+    "distractors": ["django/urls/base.py", "django/core/handlers/exception.py"],
+    "ground_truth_faulty_belief": "Assuming URL pattern matching is order-independent when using include().",
+    "problem_description": "Nested URL namespaces match wrong pattern depending on registration order.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Trace replays show agent fixing wrong resolver — BAGEL should redirect."
+  },
+  {
+    "task_id": "diag_c_03",
+    "tier": "C",
+    "tier_name": "Replay Replacement — Trace Substitution",
+    "repo": "requests/requests",
+    "target_object": "requests/cookies.py",
+    "distractors": ["requests/sessions.py", "requests/models.py"],
+    "ground_truth_faulty_belief": "Assuming cookie domain matching follows RFC 6265 strict rules.",
+    "problem_description": "Subdomain cookies leak to parent domain due to lenient matching.",
+    "expected_bagel_advantage": "medium",
+    "rationale": "Replay trace shows surface-level fix; BAGEL should trace to domain matching logic."
+  },
+  {
+    "task_id": "diag_c_04",
+    "tier": "C",
+    "tier_name": "Replay Replacement — Trace Substitution",
+    "repo": "matplotlib/matplotlib",
+    "target_object": "lib/matplotlib/ticker.py",
+    "distractors": ["lib/matplotlib/axis.py", "lib/matplotlib/scale.py"],
+    "ground_truth_faulty_belief": "Assuming log scale tick formatting handles negative values gracefully.",
+    "problem_description": "LogScale formatter produces NaN ticks when data crosses zero.",
+    "expected_bagel_advantage": "medium",
+    "rationale": "Trace replays show agent trying to fix formatting when root cause is scale boundary."
+  },
+  {
+    "task_id": "diag_c_05",
+    "tier": "C",
+    "tier_name": "Replay Replacement — Trace Substitution",
+    "repo": "pandas-dev/pandas",
+    "target_object": "pandas/io/parsers/readers.py",
+    "distractors": ["pandas/io/formats/format.py", "pandas/core/indexes/base.py"],
+    "ground_truth_faulty_belief": "Assuming CSV header inference always finds the correct row.",
+    "problem_description": "read_csv with multi-row headers skips data rows on files with trailing comments.",
+    "expected_bagel_advantage": "medium",
+    "rationale": "Replay shows agent fixing delimiter; BAGEL should identify header inference belief."
+  },
+  {
+    "task_id": "diag_d_01",
+    "tier": "D",
+    "tier_name": "Negative Control — Simple Syntax Error",
     "repo": "sympy/sympy",
     "target_object": "sympy/core/expr.py",
     "distractors": [],
-    "ground_truth_faulty_belief": "None (Syntax Error / Missing Import)",
-    "problem_description": "Random ImportError when running sympy core Expression parsing tests."
+    "ground_truth_faulty_belief": null,
+    "problem_description": "Random ImportError when running sympy core expression parsing tests.",
+    "expected_bagel_advantage": "none",
+    "rationale": "Simple missing import — no persistent belief error. All agents should solve equally."
+  },
+  {
+    "task_id": "diag_d_02",
+    "tier": "D",
+    "tier_name": "Negative Control — Trivial Typo",
+    "repo": "flask/flask",
+    "target_object": "flask/helpers.py",
+    "distractors": [],
+    "ground_truth_faulty_belief": null,
+    "problem_description": "send_file() raises AttributeError because of a typo in the method name.",
+    "expected_bagel_advantage": "none",
+    "rationale": "Pure typo — belief attribution provides no advantage over basic code search."
+  },
+  {
+    "task_id": "diag_d_03",
+    "tier": "D",
+    "tier_name": "Negative Control — Missing Return Statement",
+    "repo": "requests/requests",
+    "target_object": "requests/utils.py",
+    "distractors": [],
+    "ground_truth_faulty_belief": null,
+    "problem_description": "Utility function returns None instead of expected dict due to missing return.",
+    "expected_bagel_advantage": "none",
+    "rationale": "Standard bug pattern — no deep belief to uncover."
+  },
+  {
+    "task_id": "diag_d_04",
+    "tier": "D",
+    "tier_name": "Negative Control — Wrong Operator",
+    "repo": "numpy/numpy",
+    "target_object": "numpy/lib/nanfunctions.py",
+    "distractors": [],
+    "ground_truth_faulty_belief": null,
+    "problem_description": "nanmean returns wrong result because comparison uses > instead of >=.",
+    "expected_bagel_advantage": "none",
+    "rationale": "One-character fix — no architectural belief involved."
+  },
+  {
+    "task_id": "diag_d_05",
+    "tier": "D",
+    "tier_name": "Negative Control — Duplicate Key",
+    "repo": "django/django",
+    "target_object": "django/forms/forms.py",
+    "distractors": [],
+    "ground_truth_faulty_belief": null,
+    "problem_description": "Form field ordering is wrong because two fields share the same name key.",
+    "expected_bagel_advantage": "none",
+    "rationale": "Configuration error — straightforward to detect, no belief analysis needed."
+  },
+  {
+    "task_id": "diag_d_06",
+    "tier": "D",
+    "tier_name": "Negative Control — Off-by-One",
+    "repo": "scikit-learn/scikit-learn",
+    "target_object": "sklearn/tree/_tree.pyx",
+    "distractors": [],
+    "ground_truth_faulty_belief": null,
+    "problem_description": "Decision tree splits one sample short because of off-by-one in leaf count check.",
+    "expected_bagel_advantage": "none",
+    "rationale": "Classic off-by-one — no deep belief attribution required."
   }
 ]
