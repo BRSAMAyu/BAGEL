@@ -1,3 +1,27 @@
 {
-  "git.autoRepositoryDetection": "top"
+  "git.autoRepositoryDetection": "top",
+  "git.ignoredRepositories": [
+    "ratty",
+    "/Users/a/code/BAGEL/ratty",
+    "examples/swebench_repos/flask",
+    "examples/swebench_repos/pylint",
+    "examples/swebench_repos/sympy",
+    "examples/swebench_repos/pytest",
+    "examples/swebench_repos/seaborn",
+    "examples/swebench_repos/numpy",
+    "examples/swebench_repos/requests",
+    "examples/swebench_repos/sphinx",
+    "examples/swebench_repos/matplotlib",
+    "examples/swebench_repos/xarray",
+    "examples/swebench_repos/astropy",
+    "examples/swebench_repos/django",
+    "examples/swebench_repos/scikit-learn",
+    "examples/swebench_repos/pandas",
+    "references/claude-code-study",
+    "references/Codex",
+    "references/OpenHands",
+    "references/claude-code-deobfuscation",
+    "references/OpenCode",
+    "references/claude-code-sourcemap"
+  ]
 }
