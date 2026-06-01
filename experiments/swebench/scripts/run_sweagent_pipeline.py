@@ -23,6 +23,7 @@ sys.path.append(str(Path(__file__).resolve().parents[3] / "baselines" / "swebenc
 from minisweagent.models import get_model
 from minisweagent.config import get_config_from_spec
 from minisweagent.run.benchmarks.swebench import get_sb_environment, get_swebench_docker_image_name
+from minisweagent.agents.default import DefaultAgent
 from minisweagent.utils.serialize import recursive_merge
 from baselines.swebench_scaffold.bagel_agent import BAGELAgent
 from experiments.swebench.scripts.storage_guard import check_docker_ready, check_storage_budget
@@ -120,6 +121,22 @@ def _load_completed_instance_ids(path: Path) -> set[str]:
     return completed
 
 
+def _parse_agent_override(value: str) -> Any:
+    lowered = value.strip().lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    try:
+        return int(value)
+    except ValueError:
+        pass
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
 def _prepare_output_files(output_path: str, append: bool) -> tuple[Path, Path, Path]:
     predictions_path = Path(output_path)
     predictions_path.parent.mkdir(parents=True, exist_ok=True)
@@ -147,6 +164,7 @@ def _write_manifest(
     workers: int,
     harness_workers: int,
     save_trajectories: bool,
+    agent_mode: str,
 ) -> None:
     try:
         import platform
@@ -167,7 +185,7 @@ def _write_manifest(
             timeout=10,
         ).stdout.splitlines()
         manifest = {
-            "phase": "phase_b_bagel_on_mini_swe_agent",
+            "phase": "phase_b_bagel_on_mini_swe_agent" if agent_mode == "bagel" else "phase_a_vanilla_mini_swe_agent",
             "created_at_unix": time.time(),
             "instances_path": instances_path,
             "prediction_path": str(predictions_path),
@@ -177,7 +195,12 @@ def _write_manifest(
             "model_api_key_env": model_api_key_env,
             "cost_tracking": cost_tracking,
             "config_path": config_path,
-            "agent_class": "baselines.swebench_scaffold.bagel_agent.BAGELAgent",
+            "agent_mode": agent_mode,
+            "agent_class": (
+                "baselines.swebench_scaffold.bagel_agent.BAGELAgent"
+                if agent_mode == "bagel"
+                else "minisweagent.agents.default.DefaultAgent"
+            ),
             "agent_config": agent_config,
             "generation_workers": workers,
             "harness_workers": harness_workers,
@@ -259,6 +282,7 @@ def _run_one_instance(
     config_path: str,
     save_trajectories: bool,
     workers: int,
+    agent_mode: str,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
     inst_id = inst.get("instance_id")
     logger.info(f"[{idx+1}/{total}] Launching SUT sandbox for task: {inst_id}")
@@ -285,39 +309,45 @@ def _run_one_instance(
             for flag_pair in ablation_flags_raw.split(","):
                 if "=" in flag_pair:
                     k, v = flag_pair.split("=", 1)
-                    bagel_agent_config[k] = v.lower() == "true"
+                    bagel_agent_config[k] = _parse_agent_override(v)
         instance_config = recursive_merge(config, {"agent": bagel_agent_config})
         model = get_model(config=model_config)
         env = get_sb_environment(instance_config, inst)
 
-        agent = BAGELAgent(model, env, **bagel_agent_config)
+        agent_cls = BAGELAgent if agent_mode == "bagel" else DefaultAgent
+        agent = agent_cls(model, env, **bagel_agent_config)
         result = agent.run(task=inst.get("problem_statement", ""))
         exit_status = result.get("exit_status", "completed")
         patch_text = result.get("submission", "") or ""
         cost = agent.cost
         tokens = agent.n_calls
-        stats = dict(agent.belief_extraction_stats)
-        activated = int(stats.get("ok", 0) or 0) + int(stats.get("action_derived", 0) or 0)
-        attempted = sum(int(v or 0) for v in stats.values())
-        bagel_stats = {
-            "belief_extraction_stats": stats,
-            "belief_activation_rate": activated / attempted if attempted else 0.0,
-            "belief_activation_policy": "explicit_yaml_or_harness_action_precommit",
-            "fig_nodes": agent.fig.graph.number_of_nodes(),
-            "fig_edges": agent.fig.graph.number_of_edges(),
-            "fig_version": agent.fig.version,
-            "correction_feedback_count": getattr(agent, "correction_feedback_count", 0),
-            "revision_decision_count": getattr(agent, "revision_decision_count", 0),
-            "controlled_rollback_count": getattr(agent, "controlled_rollback_count", 0),
-            "controlled_rollback_failures": getattr(agent, "controlled_rollback_failures", 0),
-            "recovery_active": getattr(agent, "_recovery_active", False),
-            "recovery_validation_required": getattr(agent, "_recovery_validation_required", False),
-            "validation_gate_block_count": getattr(agent, "validation_gate_block_count", 0),
-            "recovery_validation_success_count": getattr(agent, "recovery_validation_success_count", 0),
-            "recovery_validation_failure_count": getattr(agent, "recovery_validation_failure_count", 0),
-        }
-        if attempted > 0 and activated == 0 and not error_msg:
-            error_msg = "bagel_activation_failed: no explicit or harness-action belief was admitted"
+        if agent_mode == "bagel":
+            stats = dict(agent.belief_extraction_stats)
+            activated = int(stats.get("ok", 0) or 0) + int(stats.get("action_derived", 0) or 0)
+            attempted = sum(int(v or 0) for v in stats.values())
+            bagel_stats = {
+                "belief_extraction_stats": stats,
+                "belief_activation_rate": activated / attempted if attempted else 0.0,
+                "belief_activation_policy": "explicit_yaml_or_harness_action_precommit",
+                "fig_nodes": agent.fig.graph.number_of_nodes(),
+                "fig_edges": agent.fig.graph.number_of_edges(),
+                "fig_version": agent.fig.version,
+                "correction_feedback_count": getattr(agent, "correction_feedback_count", 0),
+                "correction_feedback_suppressed_count": getattr(agent, "correction_feedback_suppressed_count", 0),
+                "revision_decision_count": getattr(agent, "revision_decision_count", 0),
+                "controlled_rollback_count": getattr(agent, "controlled_rollback_count", 0),
+                "controlled_rollback_failures": getattr(agent, "controlled_rollback_failures", 0),
+                "recovery_active": getattr(agent, "_recovery_active", False),
+                "recovery_validation_required": getattr(agent, "_recovery_validation_required", False),
+                "validation_gate_block_count": getattr(agent, "validation_gate_block_count", 0),
+                "recovery_validation_success_count": getattr(agent, "recovery_validation_success_count", 0),
+                "recovery_validation_failure_count": getattr(agent, "recovery_validation_failure_count", 0),
+                "max_correction_feedback_count": getattr(agent, "_max_correction_feedback_count", None),
+                "max_correction_feedback_per_target": getattr(agent, "_max_correction_feedback_per_target", None),
+                "max_validation_gate_blocks": getattr(agent, "_max_validation_gate_blocks", None),
+            }
+            if attempted > 0 and activated == 0 and not error_msg:
+                error_msg = "bagel_activation_failed: no explicit or harness-action belief was admitted"
     except Exception as e:
         exit_status = type(e).__name__
         error_msg = str(e)
@@ -332,7 +362,7 @@ def _run_one_instance(
     pred_line = {
         "instance_id": inst_id,
         "model_patch": patch_text,
-        "model_name_or_path": f"bagel-{model_name}",
+        "model_name_or_path": f"bagel-{model_name}" if agent_mode == "bagel" else model_name,
         "exit_status": exit_status,
         "cost": cost,
         "tokens": tokens,
@@ -342,7 +372,7 @@ def _run_one_instance(
 
     task_record = {
         **pred_line,
-        "agent": "bagel-mini-sweagent",
+        "agent": "bagel-mini-sweagent" if agent_mode == "bagel" else "vanilla-mini-sweagent",
         "image": image_name,
         "task_index": idx,
         "config_path": config_path,
@@ -386,6 +416,7 @@ def run_evaluation(
     workers: int = 1,
     save_trajectories: bool = False,
     skip_docker_check: bool = False,
+    agent_mode: str = "bagel",
 ) -> None:
     """
     Executes actual evaluations on SWE-bench Verified/Lite instances.
@@ -442,6 +473,7 @@ def run_evaluation(
         workers=workers,
         harness_workers=num_workers,
         save_trajectories=save_trajectories,
+        agent_mode=agent_mode,
     )
 
     completed = _load_completed_instance_ids(predictions_path) if append and not redo_existing else set()
@@ -483,6 +515,7 @@ def run_evaluation(
                     config_path=config_path,
                     save_trajectories=save_trajectories,
                     workers=workers,
+                    agent_mode=agent_mode,
                 )
             )
     else:
@@ -501,6 +534,7 @@ def run_evaluation(
                     config_path=config_path,
                     save_trajectories=save_trajectories,
                     workers=workers,
+                    agent_mode=agent_mode,
                 )
                 for idx, inst in work_items
             ]
@@ -549,6 +583,7 @@ def main():
     parser.add_argument("--step-limit", type=int, default=250, help="mini-SWE-agent step limit")
     parser.add_argument("--cost-limit", type=float, default=5.0, help="mini-SWE-agent per-instance cost limit")
     parser.add_argument("--wall-time-limit-seconds", type=int, default=0, help="mini-SWE-agent per-instance wall-time limit; 0 disables")
+    parser.add_argument("--agent-mode", choices=["bagel", "vanilla"], default="bagel", help="Agent runtime: BAGEL wrapper or vanilla mini-SWE-agent DefaultAgent")
     
     args = parser.parse_args()
     run_evaluation(
@@ -572,6 +607,7 @@ def main():
         workers=args.workers,
         save_trajectories=args.save_trajectories,
         skip_docker_check=args.skip_docker_check,
+        agent_mode=args.agent_mode,
     )
 
 if __name__ == "__main__":

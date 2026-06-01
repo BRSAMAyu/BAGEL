@@ -359,6 +359,111 @@ def test_phase_b_runner_supports_parallel_generation(tmp_path, monkeypatch):
 
 
 @skip_no_miniswe
+def test_pipeline_vanilla_mode_uses_default_agent(tmp_path, monkeypatch):
+    pipeline = _load_script_module("run_sweagent_pipeline.py")
+    monkeypatch.setenv("BAGEL_BENCH_MIN_FREE_GIB", "0")
+    suite_path = tmp_path / "suite.json"
+    suite_path.write_text(
+        json.dumps(
+            {
+                "tasks": [
+                    {"task_id": "django__django-vanilla", "description": "Fix vanilla", "metadata": {"repo": "django/django"}},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "vanilla_predictions.jsonl"
+
+    class FailIfBagel:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("BAGELAgent should not be used in vanilla mode")
+
+    class FakeDefaultAgent:
+        def __init__(self, model, env, **kwargs):
+            self.cost = 0.2
+            self.n_calls = 3
+
+        def run(self, task=""):
+            return {"exit_status": "Submitted", "submission": "diff --git a/y.py b/y.py\n"}
+
+    monkeypatch.setattr(pipeline, "get_model", lambda config: object())
+    monkeypatch.setattr(pipeline, "get_sb_environment", lambda config, inst: type("Env", (), {"cleanup": lambda self: None})())
+    monkeypatch.setattr(pipeline, "get_swebench_docker_image_name", lambda inst: "docker.io/swebench/sweb.eval.x86_64.fake:latest")
+    monkeypatch.setattr(pipeline, "BAGELAgent", FailIfBagel)
+    monkeypatch.setattr(pipeline, "DefaultAgent", FakeDefaultAgent)
+
+    pipeline.run_evaluation(
+        str(suite_path),
+        "fake-model",
+        "swebench.yaml",
+        str(output),
+        skip_harness=True,
+        skip_docker_check=True,
+        agent_mode="vanilla",
+    )
+
+    row = json.loads(output.read_text(encoding="utf-8").strip())
+    assert row["model_name_or_path"] == "fake-model"
+    task_row = json.loads(output.with_name("vanilla_predictions_task_records.jsonl").read_text(encoding="utf-8").strip())
+    assert task_row["agent"] == "vanilla-mini-sweagent"
+    assert task_row["bagel"] == {}
+    manifest = json.loads(output.with_name("vanilla_predictions_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["agent_mode"] == "vanilla"
+    assert manifest["phase"] == "phase_a_vanilla_mini_swe_agent"
+    assert manifest["agent_class"] == "minisweagent.agents.default.DefaultAgent"
+
+
+@skip_no_miniswe
+def test_phase_b_runner_parses_numeric_agent_overrides(tmp_path, monkeypatch):
+    pipeline = _load_script_module("run_sweagent_pipeline.py")
+    monkeypatch.setenv("BAGEL_BENCH_MIN_FREE_GIB", "0")
+    monkeypatch.setenv("BAGEL_ABLATION_FLAGS", "enable_corrective_feedback=false,max_validation_gate_blocks=1,max_correction_feedback_count=4")
+    suite_path = tmp_path / "suite.json"
+    suite_path.write_text(
+        json.dumps(
+            {
+                "tasks": [
+                    {"task_id": "django__django-flags", "description": "Fix flags", "metadata": {"repo": "django/django"}},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "flag_predictions.jsonl"
+
+    class FakeAgent:
+        def __init__(self, model, env, **kwargs):
+            assert kwargs["enable_corrective_feedback"] is False
+            assert kwargs["max_validation_gate_blocks"] == 1
+            assert kwargs["max_correction_feedback_count"] == 4
+            self.cost = 0.1
+            self.n_calls = 1
+            self.belief_extraction_stats = {"ok": 1, "missing": 0, "invalid": 0, "model_extraction_failed": 0}
+            self.fig = type("Fig", (), {"version": 1, "graph": type("Graph", (), {"number_of_nodes": lambda self: 1, "number_of_edges": lambda self: 0})()})()
+
+        def run(self, task=""):
+            return {"exit_status": "Submitted", "submission": "diff --git a/z.py b/z.py\n"}
+
+    monkeypatch.setattr(pipeline, "get_model", lambda config: object())
+    monkeypatch.setattr(pipeline, "get_sb_environment", lambda config, inst: type("Env", (), {"cleanup": lambda self: None})())
+    monkeypatch.setattr(pipeline, "get_swebench_docker_image_name", lambda inst: "docker.io/swebench/sweb.eval.x86_64.fake:latest")
+    monkeypatch.setattr(pipeline, "BAGELAgent", FakeAgent)
+
+    pipeline.run_evaluation(
+        str(suite_path),
+        "fake-model",
+        "swebench.yaml",
+        str(output),
+        skip_harness=True,
+        skip_docker_check=True,
+    )
+
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert rows[0]["exit_status"] == "Submitted"
+
+
+@skip_no_miniswe
 def test_phase_b_runner_passes_openai_compatible_model_kwargs(monkeypatch):
     pipeline = _load_script_module("run_sweagent_pipeline.py")
     monkeypatch.setenv("FAKE_PROVIDER_KEY", "secret-value")

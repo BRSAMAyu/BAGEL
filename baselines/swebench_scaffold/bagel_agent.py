@@ -78,6 +78,9 @@ class BAGELAgent(DefaultAgent):
         self._enable_corrective_feedback = kwargs.get("enable_corrective_feedback", True)
         self._enable_controlled_rollback = kwargs.get("enable_controlled_rollback", True)
         self._enable_recovery_validation_gate = kwargs.get("enable_recovery_validation_gate", True)
+        self._max_correction_feedback_count = self._coerce_int(kwargs.get("max_correction_feedback_count", 3), 3)
+        self._max_correction_feedback_per_target = self._coerce_int(kwargs.get("max_correction_feedback_per_target", 2), 2)
+        self._max_validation_gate_blocks = self._coerce_int(kwargs.get("max_validation_gate_blocks", 2), 2)
         ablation_disabled = [k for k, v in [
             ("belief_extraction", self._enable_belief_extraction),
             ("arbiter", self._enable_arbiter),
@@ -103,6 +106,8 @@ class BAGELAgent(DefaultAgent):
         self.validation_gate_block_count = 0
         self.recovery_validation_success_count = 0
         self.recovery_validation_failure_count = 0
+        self.correction_feedback_suppressed_count = 0
+        self._correction_feedback_by_target: dict[str, int] = {}
 
         self.logger = logging.getLogger("bagel.baselines.swebench_scaffold.bagel_agent")
 
@@ -275,6 +280,10 @@ class BAGELAgent(DefaultAgent):
                 "validation_gate_block_count": self.validation_gate_block_count,
                 "recovery_validation_success_count": self.recovery_validation_success_count,
                 "recovery_validation_failure_count": self.recovery_validation_failure_count,
+                "correction_feedback_suppressed_count": self.correction_feedback_suppressed_count,
+                "max_correction_feedback_count": self._max_correction_feedback_count,
+                "max_correction_feedback_per_target": self._max_correction_feedback_per_target,
+                "max_validation_gate_blocks": self._max_validation_gate_blocks,
             }
         }
         return super().serialize(bagel_info, *extra_dicts)
@@ -464,6 +473,9 @@ class BAGELAgent(DefaultAgent):
             return
         if not self._decision_targets_repair_scope(decision):
             return
+        if self._correction_budget_exhausted(decision):
+            self.correction_feedback_suppressed_count += 1
+            return
         content = self._build_correction_feedback(decision, revision_result, feedback, related_action_ids)
         self.add_messages(
             self.model.format_message(
@@ -477,6 +489,7 @@ class BAGELAgent(DefaultAgent):
             )
         )
         self.correction_feedback_count += 1
+        self._record_correction_targets(decision)
         self._recovery_active = True
         self._recovery_validation_required = True
 
@@ -538,7 +551,12 @@ class BAGELAgent(DefaultAgent):
             self._recovery_validation_required = False
             self._recovery_active = False
             return False
-        return any(self._is_submission_action(self._action_text(action)) for action in actions)
+        submission_requested = any(self._is_submission_action(self._action_text(action)) for action in actions)
+        if submission_requested and self.validation_gate_block_count >= self._max_validation_gate_blocks:
+            self._recovery_validation_required = False
+            self._recovery_active = False
+            return False
+        return submission_requested
 
     def _block_submission_for_validation(self, message: dict) -> list[dict]:
         self.validation_gate_block_count += 1
@@ -594,12 +612,48 @@ class BAGELAgent(DefaultAgent):
                 return True
         return False
 
+    def _correction_budget_exhausted(self, decision) -> bool:
+        if self._max_correction_feedback_count <= 0:
+            return True
+        if self.correction_feedback_count >= self._max_correction_feedback_count:
+            return True
+        if self._max_correction_feedback_per_target <= 0:
+            return True
+        targets = self._repair_targets_for_decision(decision)
+        if not targets:
+            return False
+        return any(
+            self._correction_feedback_by_target.get(target, 0) >= self._max_correction_feedback_per_target
+            for target in targets
+        )
+
+    def _record_correction_targets(self, decision) -> None:
+        targets = self._repair_targets_for_decision(decision)
+        if not targets:
+            targets = ["workspace"]
+        for target in targets:
+            self._correction_feedback_by_target[target] = self._correction_feedback_by_target.get(target, 0) + 1
+
+    def _repair_targets_for_decision(self, decision) -> list[str]:
+        return [
+            target
+            for target in self._targets_for_beliefs(list(getattr(decision, "target_beliefs", [])))
+            if self._is_repair_target(target, "")
+        ]
+
     @staticmethod
     def _compact_feedback_summary(text: str, limit: int = 1600) -> str:
         stripped = "\n".join(line.rstrip() for line in text.strip().splitlines() if line.strip())
         if len(stripped) <= limit:
             return stripped
         return stripped[: limit - 80] + "\n... [truncated by BAGEL correction feedback] ..."
+
+    @staticmethod
+    def _coerce_int(value, default: int) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
 
     def _capture_workspace_diff(self) -> str | None:
         try:

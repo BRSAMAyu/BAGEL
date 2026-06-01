@@ -556,6 +556,45 @@ def test_recovery_validation_gate_blocks_submission_until_validation_passes():
     assert env.actions[-1]["command"].startswith("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")
 
 
+def test_validation_gate_releases_after_block_budget():
+    from baselines.swebench_scaffold.bagel_agent import BAGELAgent
+
+    env = FakeEnv()
+    agent = BAGELAgent(
+        FakeModel(),
+        env,
+        system_template="system",
+        instance_template="{{ task }}",
+        step_limit=4,
+        cost_limit=1.0,
+        max_validation_gate_blocks=1,
+    )
+    agent._recovery_active = True
+    agent._recovery_validation_required = True
+
+    first = agent.execute_actions(
+        {
+            "role": "assistant",
+            "content": "Submit final patch.",
+            "extra": {"actions": [{"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && cat patch.txt"}]},
+        }
+    )
+    second = agent.execute_actions(
+        {
+            "role": "assistant",
+            "content": "Submit final patch again.",
+            "extra": {"actions": [{"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && cat patch.txt"}]},
+        }
+    )
+
+    assert "BAGEL VALIDATION GATE" in first[0]["content"]
+    assert agent.validation_gate_block_count == 1
+    assert second[0]["content"] == "ok"
+    assert env.actions[-1]["command"].startswith("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")
+    assert agent._recovery_active is False
+    assert agent._recovery_validation_required is False
+
+
 def test_validation_gate_allows_submission_after_prior_success_without_new_repair_mutation():
     from baselines.swebench_scaffold.bagel_agent import BAGELAgent
 
@@ -584,3 +623,39 @@ def test_validation_gate_allows_submission_after_prior_success_without_new_repai
 
     assert agent.validation_gate_block_count == 0
     assert env.actions[-1]["command"].startswith("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")
+
+
+def test_correction_feedback_is_capped_per_repair_target():
+    from baselines.swebench_scaffold.bagel_agent import BAGELAgent
+
+    agent = BAGELAgent(
+        FakeModel(),
+        FakeEnv(),
+        system_template="system",
+        instance_template="{{ task }}",
+        step_limit=3,
+        cost_limit=1.0,
+        max_correction_feedback_count=5,
+        max_correction_feedback_per_target=1,
+    )
+
+    belief, status = agent._extract_belief_commit(
+        "Patch target.",
+        actions=[{"command": "python - <<'PY'\nfrom pathlib import Path\nPath('pkg/mod.py').write_text('bad')\nPY"}],
+    )
+    assert status.value == "action_derived"
+    agent.fig.add_belief(belief)
+    decision = type("Decision", (), {"decision": "revise_belief", "target_beliefs": [belief.belief_id]})()
+    feedback = type(
+        "Feedback",
+        (),
+        {
+            "observed_summary": "FAILED tests/test_mod.py::test_case\nAssertionError",
+        },
+    )()
+
+    agent._emit_correction_feedback(decision, None, feedback, ["a1"])
+    agent._emit_correction_feedback(decision, None, feedback, ["a2"])
+
+    assert agent.correction_feedback_count == 1
+    assert agent.correction_feedback_suppressed_count == 1
