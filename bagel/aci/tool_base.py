@@ -128,12 +128,12 @@ class Tool(ABC):
     @property
     def is_read_only(self) -> bool:
         """True if the tool never mutates filesystem or process state."""
-        return True
+        return False
 
     @property
     def is_concurrency_safe(self) -> bool:
         """True if simultaneous invocations from parallel agents are safe."""
-        return True
+        return False
 
     @property
     def modifies_files(self) -> bool:

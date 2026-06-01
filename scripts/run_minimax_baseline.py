@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Run SWE-bench Verified pilot experiment (baseline agents only).
+
+20 tasks x 3 agents (single_pass, react, reflexion) = 60 runs.
+Uses checkpointing for resumability.
+"""
+import sys
+import os
+import json
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+os.environ["PYTHONUNBUFFERED"] = "1"
+
+from dotenv import load_dotenv
+load_dotenv(os.path.join(ROOT, ".env"))
+
+from pathlib import Path
+from bagel.config.loader import load_config
+from bagel.benchmarks.manifest import load_benchmark_suite
+from bagel.evaluation.runner import ExperimentRunner
+
+
+def main():
+    config_path = Path("configs/swebench_verified_executor.yaml")
+    suite_path = Path("configs/swebench_verified_pilot_baseline.yaml")
+    output_dir = Path("runs/minimax_swebench_verified_pilot")
+    output_path = output_dir / "baseline_report.json"
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"=== SWE-bench Verified Pilot (Baseline Agents) ===")
+    print(f"Config: {config_path}")
+    print(f"Suite:  {suite_path}")
+    print(f"Output: {output_path}")
+
+    cfg = load_config(config_path)
+    ec = cfg.models.get("executor")
+    print(f"Model: {ec.model} via {ec.provider}")
+    print()
+
+    tasks, agents, _ = load_benchmark_suite(suite_path)
+    total = len(tasks) * len(agents)
+    print(f"Tasks: {len(tasks)}")
+    print(f"Agents: {len(agents)} ({[a.kind for a in agents]})")
+    print(f"Total runs: {total}")
+    print()
+
+    # Check commits
+    import subprocess
+    missing = []
+    for t in tasks:
+        if t.base_commit:
+            r = subprocess.run(
+                ["git", "-C", str(ROOT / t.repo_path), "cat-file", "-t", t.base_commit],
+                capture_output=True, text=True,
+            )
+            if r.returncode != 0:
+                missing.append(t.task_id)
+    if missing:
+        print(f"Skipping {len(missing)} tasks with missing commits")
+        tasks = [t for t in tasks if t.task_id not in set(missing)]
+        total = len(tasks) * len(agents)
+        print(f"Adjusted total: {total}")
+    print()
+
+    runner = ExperimentRunner(cfg)
+    start = time.time()
+
+    try:
+        report = runner.run_suite(tasks, agents, output_path)
+    except KeyboardInterrupt:
+        print("\nInterrupted! Checkpoint saved.")
+        sys.exit(1)
+
+    elapsed = time.time() - start
+    mins, secs = divmod(int(elapsed), 60)
+
+    print(f"\n{'='*80}")
+    print(f"Baseline experiment completed in {mins}m {secs}s")
+    print(f"Results: {len(report.results)}")
+    print()
+
+    from collections import defaultdict
+    by_agent = {}
+    for r in report.results:
+        kind = r.metrics.get("baseline_kind") or "bagel_full"
+        bucket = by_agent.setdefault(kind, {"runs": 0, "success": 0, "tokens": 0, "cost": 0.0})
+        bucket["runs"] += 1
+        bucket["success"] += int(r.success)
+        bucket["tokens"] += r.metrics.get("token_cost", 0)
+        bucket["cost"] += r.metrics.get("model_cost_usd", 0.0)
+
+    print(f"{'Agent':<25} {'Runs':>5} {'Pass':>5} {'Rate':>7} {'Tokens':>10} {'Cost':>10}")
+    print("-" * 70)
+    for kind, b in sorted(by_agent.items()):
+        rate = b["success"] / b["runs"] if b["runs"] else 0
+        print(f"{kind:<25} {b['runs']:>5} {b['success']:>5} {rate:>6.1%} {b['tokens']:>10,} {b['cost']:>9.4f}")
+    print(f"\nReport: {output_path}")
+    print(f"{'='*80}")
+
+
+if __name__ == "__main__":
+    main()

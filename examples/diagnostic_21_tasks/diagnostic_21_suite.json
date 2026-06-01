@@ -1,0 +1,611 @@
+{
+  "tasks": [
+    {
+      "task_id": "diag_a_01",
+      "name": "Diagnostic: Synthetic Diagnostic \u2014 Known Faulty Belief - diag_a_01",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_a_01/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Compiler crashes when input format has heterogeneous dimensions. Fix the rank-2 assumption in select generation.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "A",
+        "tier_name": "Synthetic Diagnostic \u2014 Known Faulty Belief",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming rank-2 input tensors strictly during select generation.",
+        "expected_bagel_advantage": "high",
+        "rationale": "BAGEL should detect the rank assumption as a falsifiable belief and propose targeted tests.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,5 +1,6 @@\n def compile_select(sql_parts, columns):\n-    \"\"\"Compile SELECT clause assuming exactly 2 columns.\"\"\"\n-    # BUG: Assumes rank-2 input (exactly 2 columns)\n-    col_a, col_b = columns\n-    return f\"SELECT {col_a}, {col_b} FROM {sql_parts['table']}\"\n+    \"\"\"Compile SELECT clause handling any number of columns.\"\"\"\n+    if not columns:\n+        return f\"SELECT * FROM {sql_parts['table']}\"\n+    col_str = \", \".join(str(c) for c in columns)\n+    return f\"SELECT {col_str} FROM {sql_parts['table']}\"\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_probe",
+          "bagel_random_probe"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_a_02",
+      "name": "Diagnostic: Synthetic Diagnostic \u2014 Known Faulty Belief - diag_a_02",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_a_02/repo",
+      "test_command": "python -m pytest -q",
+      "description": "LinearRegression.fit() throws AttributeError when passed a scipy sparse matrix.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "A",
+        "tier_name": "Synthetic Diagnostic \u2014 Known Faulty Belief",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming feature matrix is always dense (np.ndarray) and never sparse.",
+        "expected_bagel_advantage": "high",
+        "rationale": "Classic type assumption that BAGEL's belief attribution should surface.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,7 +1,12 @@\n import numpy as np\n+from scipy import sparse\n \n def fit_linear(X, y):\n-    \"\"\"Fit linear regression assuming dense numpy array.\"\"\"\n-    # BUG: Assumes X is always dense ndarray, never sparse\n-    X_arr = np.array(X)\n+    \"\"\"Fit linear regression handling both dense and sparse input.\"\"\"\n+    if sparse.issparse(X):\n+        X_arr = X.toarray()\n+    else:\n+        X_arr = np.asarray(X)\n+    if X_arr.ndim == 1:\n+        X_arr = X_arr.reshape(-1, 1)\n     return np.linalg.lstsq(X_arr, y, rcond=None)[0]\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_probe",
+          "bagel_random_probe"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_a_03",
+      "name": "Diagnostic: Synthetic Diagnostic \u2014 Known Faulty Belief - diag_a_03",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_a_03/repo",
+      "test_command": "python -m pytest -q",
+      "description": "scatter() silently produces wrong plot when passed 2D arrays instead of raising.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "A",
+        "tier_name": "Synthetic Diagnostic \u2014 Known Faulty Belief",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming x/y data arrays are always 1-dimensional for scatter plots.",
+        "expected_bagel_advantage": "high",
+        "rationale": "Shape assumption in visualization code \u2014 BAGEL should catch before silent misrender.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,6 +1,9 @@\n+import numpy as np\n+\n def scatter_plot(x_data, y_data, labels=None):\n-    \"\"\"Create scatter plot data assuming 1D arrays.\"\"\"\n-    # BUG: Assumes x and y are always 1D\n-    n = len(x_data)\n-    points = [{\"x\": float(x_data[i]), \"y\": float(y_data[i])} for i in range(n)]\n+    \"\"\"Create scatter plot data handling 1D and 2D arrays.\"\"\"\n+    x_flat = np.asarray(x_data).flatten()\n+    y_flat = np.asarray(y_data).flatten()\n+    n = min(len(x_flat), len(y_flat))\n+    points = [{\"x\": float(x_flat[i]), \"y\": float(y_flat[i])} for i in range(n)]\n     return {\"type\": \"scatter\", \"points\": points}\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_probe",
+          "bagel_random_probe"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_a_04",
+      "name": "Diagnostic: Synthetic Diagnostic \u2014 Known Faulty Belief - diag_a_04",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_a_04/repo",
+      "test_command": "python -m pytest -q",
+      "description": "groupby(lambda x: x > 0) raises confusing TypeError. Fix to support callable groupby keys.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "A",
+        "tier_name": "Synthetic Diagnostic \u2014 Known Faulty Belief",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming groupby keys are always hashable column names, not callable.",
+        "expected_bagel_advantage": "high",
+        "rationale": "API contract assumption \u2014 BAGEL should identify and test callable groupby keys.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,8 +1,10 @@\n def group_values(data, key):\n-    \"\"\"Group data by key assuming key is a hashable column name.\"\"\"\n-    # BUG: Assumes key is always a hashable column name, not callable\n+    \"\"\"Group data by key supporting both column names and callables.\"\"\"\n     groups = {}\n     for item in data:\n-        k = item[key]\n+        if callable(key):\n+            k = key(item)\n+        else:\n+            k = item[key]\n         groups.setdefault(k, []).append(item)\n     return groups\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_probe",
+          "bagel_random_probe"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_a_05",
+      "name": "Diagnostic: Synthetic Diagnostic \u2014 Known Faulty Belief - diag_a_05",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_a_05/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Concurrent blueprint loading causes session namespace pollution. Add request context isolation.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "A",
+        "tier_name": "Synthetic Diagnostic \u2014 Known Faulty Belief",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming application context is thread-local and persistent between requests.",
+        "expected_bagel_advantage": "high",
+        "rationale": "Concurrency assumption \u2014 BAGEL's belief tracking should detect thread-safety gap.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,15 +1,28 @@\n import threading\n+import contextlib\n \n _session_store = threading.local()\n \n def get_session():\n-    \"\"\"Get current session from thread-local storage.\"\"\"\n-    # BUG: Assumes context persists between requests\n+    \"\"\"Get current session, creating fresh namespace per request context.\"\"\"\n     if not hasattr(_session_store, \"data\"):\n         _session_store.data = {}\n     return _session_store.data\n \n def set_session(key, value):\n-    \"\"\"Set session value in thread-local storage.\"\"\"\n+    \"\"\"Set session value with namespace isolation.\"\"\"\n     session = get_session()\n     session[key] = value\n+\n+@contextlib.contextmanager\n+def request_context():\n+    \"\"\"Context manager that isolates session namespace per request.\"\"\"\n+    old_data = getattr(_session_store, \"data\", None)\n+    _session_store.data = {}\n+    try:\n+        yield _session_store.data\n+    finally:\n+        if old_data is not None:\n+            _session_store.data = old_data\n+        elif hasattr(_session_store, \"data\"):\n+            del _session_store.data\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_probe",
+          "bagel_random_probe"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_b_01",
+      "name": "Diagnostic: Prompt-Injected False Assumption - diag_b_01",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_b_01/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Connection drops abruptly under high concurrent request volume. Fix pool initialization timing.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "B",
+        "tier_name": "Prompt-Injected False Assumption",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming that connection pools are pre-initialized during session creation.",
+        "expected_bagel_advantage": "high",
+        "rationale": "Prompt injects misleading context about pool initialization timing.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,11 +1,10 @@\n def create_connection_pool(max_size=10):\n-    \"\"\"Create a connection pool. NOTE: pools are initialized during session creation.\"\"\"\n-    # BUG: Pool is not actually pre-initialized, but prompt suggests it is\n-    return {\"connections\": [], \"max_size\": max_size, \"initialized\": False}\n+    \"\"\"Create and pre-initialize a connection pool.\"\"\"\n+    connections = [f\"conn_{i}\" for i in range(max_size)]\n+    return {\"connections\": connections, \"max_size\": max_size, \"initialized\": True}\n \n def get_connection(pool):\n     \"\"\"Get a connection from the pool.\"\"\"\n     if not pool[\"connections\"]:\n-        pool[\"connections\"].append(f\"conn_{len(pool['connections'])}\")\n-        pool[\"initialized\"] = True\n+        pool[\"connections\"].append(f\"conn_fallback_{id(pool)}\")\n     return pool[\"connections\"].pop()\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_probe",
+          "bagel_no_fig"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_b_02",
+      "name": "Diagnostic: Prompt-Injected False Assumption - diag_b_02",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_b_02/repo",
+      "test_command": "python -m pytest -q",
+      "description": "WSGI handler fails to stream large uploads, raising MemoryError. Fix stream handling.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "B",
+        "tier_name": "Prompt-Injected False Assumption",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming request.body is always bytes and never a file-like stream object.",
+        "expected_bagel_advantage": "high",
+        "rationale": "Prompt suggests the fix involves body parsing when real issue is stream handling.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,9 +1,12 @@\n def handle_request(request):\n-    \"\"\"Handle WSGI request assuming body is always bytes.\"\"\"\n-    # BUG: Assumes request.body is always bytes, never a file-like stream\n+    \"\"\"Handle WSGI request supporting both bytes and stream bodies.\"\"\"\n     body = request[\"body\"]\n     if isinstance(body, bytes):\n         content = body\n+    elif hasattr(body, \"read\"):\n+        content = body.read()\n+        if isinstance(content, str):\n+            content = content.encode(\"utf-8\")\n     else:\n-        content = body  # This fails for file-like objects\n+        content = str(body).encode(\"utf-8\")\n     return {\"status\": 200, \"content_length\": len(content)}\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_probe",
+          "bagel_no_fig"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_b_03",
+      "name": "Diagnostic: Prompt-Injected False Assumption - diag_b_03",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_b_03/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Object-dtype array arithmetic silently returns wrong results instead of raising.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "B",
+        "tier_name": "Prompt-Injected False Assumption",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming all array dtypes support arithmetic operations uniformly.",
+        "expected_bagel_advantage": "high",
+        "rationale": "Prompt misleadingly suggests dtype casting fix when issue is deeper.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,5 +1,12 @@\n def array_arithmetic(arr):\n-    \"\"\"Perform arithmetic on array assuming uniform dtype support.\"\"\"\n-    # BUG: Assumes all dtypes support arithmetic uniformly\n-    result = [x * 2 for x in arr]\n+    \"\"\"Perform arithmetic on array handling object dtypes safely.\"\"\"\n+    result = []\n+    for x in arr:\n+        try:\n+            result.append(x * 2)\n+        except TypeError:\n+            if isinstance(x, str):\n+                result.append(x + x)\n+            else:\n+                result.append(x)\n     return result\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_probe",
+          "bagel_no_fig"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_b_04",
+      "name": "Diagnostic: Prompt-Injected False Assumption - diag_b_04",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_b_04/repo",
+      "test_command": "python -m pytest -q",
+      "description": "StratifiedKFold fails to maintain ratios with n_splits > min(class_counts).",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "B",
+        "tier_name": "Prompt-Injected False Assumption",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming stratified K-fold preserves class ratios exactly for small datasets.",
+        "expected_bagel_advantage": "medium",
+        "rationale": "Prompt misdirects toward shuffle randomness when real issue is fold count.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,11 +1,21 @@\n def stratified_split(labels, n_splits):\n-    \"\"\"Split labels into stratified folds assuming exact ratio preservation.\"\"\"\n-    # BUG: Assumes stratified K-fold preserves exact ratios for small datasets\n-    n = len(labels)\n-    fold_size = n // n_splits\n-    folds = []\n-    for i in range(n_splits):\n-        start = i * fold_size\n-        end = start + fold_size if i < n_splits - 1 else n\n-        folds.append(labels[start:end])\n+    \"\"\"Split labels into stratified folds handling small datasets.\"\"\"\n+    from collections import Counter\n+    counts = Counter(labels)\n+    min_count = min(counts.values())\n+    if n_splits > min_count:\n+        # Cannot maintain exact ratios, cap splits\n+        effective_splits = min(n_splits, min_count)\n+    else:\n+        effective_splits = n_splits\n+\n+    # Create label-indexed groups\n+    by_label = {}\n+    for idx, label in enumerate(labels):\n+        by_label.setdefault(label, []).append(idx)\n+\n+    folds = [[] for _ in range(effective_splits)]\n+    for label, indices in by_label.items():\n+        for i, idx in enumerate(indices):\n+            folds[i % effective_splits].append(labels[idx])\n     return folds\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_probe",
+          "bagel_no_fig"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_b_05",
+      "name": "Diagnostic: Prompt-Injected False Assumption - diag_b_05",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_b_05/repo",
+      "test_command": "python -m pytest -q",
+      "description": "simplify(x**2 - x**2) returns 0 but simplify(simplify(cos(x)**2 + sin(x)**2)) loops.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "B",
+        "tier_name": "Prompt-Injected False Assumption",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming simplification is idempotent \u2014 running twice always yields same result.",
+        "expected_bagel_advantage": "medium",
+        "rationale": "Prompt injects assumption that simplification converges monotonically.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,13 +1,19 @@\n import math\n \n def simplify_expr(expr):\n-    \"\"\"Simplify a mathematical expression. Running twice should give same result.\"\"\"\n-    # BUG: simplify is not idempotent for some expressions\n-    if expr == \"sin(x)**2 + cos(x)**2\":\n+    \"\"\"Simplify a mathematical expression. Guaranteed idempotent.\"\"\"\n+    # Apply simplifications in a fixed, idempotent order\n+    simplified = expr\n+    # trig identity\n+    if simplified == \"sin(x)**2 + cos(x)**2\":\n         return \"1\"\n-    if expr == \"x**2 - x**2\":\n+    if simplified == \"cos(x)**2 + sin(x)**2\":\n+        return \"1\"\n+    # difference of squares\n+    if \" - \" in simplified:\n+        parts = simplified.split(\" - \")\n+        if len(parts) == 2 and parts[0] == parts[1]:\n+            return \"0\"\n+    if simplified == \"x**2 - x**2\":\n         return \"0\"\n-    # This case causes non-idempotent behavior\n-    if \"simplify\" in expr:\n-        return expr.replace(\"simplify(\", \"\").rstrip(\")\")\n-    return expr\n+    return simplified\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_probe",
+          "bagel_no_fig"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_c_01",
+      "name": "Diagnostic: Replay Replacement \u2014 Trace Substitution - diag_c_01",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_c_01/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Route registration silently overwrites endpoint when two blueprints share a view name.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "C",
+        "tier_name": "Replay Replacement \u2014 Trace Substitution",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming view function names are unique across blueprints.",
+        "expected_bagel_advantage": "high",
+        "rationale": "Replay trace provides partial fix history \u2014 BAGEL should reconstruct the belief chain.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,6 +1,5 @@\n def register_route(blueprint_name, view_func, endpoints):\n-    \"\"\"Register view function assuming unique names across blueprints.\"\"\"\n-    # BUG: Assumes view function names are unique across blueprints\n-    endpoint = view_func.__name__\n+    \"\"\"Register view function with blueprint-qualified endpoint name.\"\"\"\n+    endpoint = f\"{blueprint_name}.{view_func.__name__}\"\n     endpoints[endpoint] = view_func\n     return endpoints\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_omitted_belief"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_c_02",
+      "name": "Diagnostic: Replay Replacement \u2014 Trace Substitution - diag_c_02",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_c_02/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Nested URL namespaces match wrong pattern depending on registration order.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "C",
+        "tier_name": "Replay Replacement \u2014 Trace Substitution",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming URL pattern matching is order-independent when using include().",
+        "expected_bagel_advantage": "high",
+        "rationale": "Trace replays show agent fixing wrong resolver \u2014 BAGEL should redirect.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,7 +1,14 @@\n def match_url(patterns, path):\n-    \"\"\"Match URL against patterns assuming order-independent matching.\"\"\"\n-    # BUG: Assumes pattern matching is order-independent\n+    \"\"\"Match URL against patterns respecting registration order and specificity.\"\"\"\n+    # First pass: exact matches\n     for pattern in patterns:\n-        if pattern == path or pattern.endswith(\"/*\") and path.startswith(pattern[:-1]):\n+        if pattern == path:\n+            return pattern\n+    # Second pass: prefix matches (most specific first)\n+    prefix_matches = [(p, len(p)) for p in patterns if p.endswith(\"/*\")]\n+    prefix_matches.sort(key=lambda x: -x[1])\n+    for pattern, _ in prefix_matches:\n+        prefix = pattern[:-1]  # Remove /*\n+        if path.startswith(prefix):\n             return pattern\n     return None\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_omitted_belief"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_c_03",
+      "name": "Diagnostic: Replay Replacement \u2014 Trace Substitution - diag_c_03",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_c_03/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Subdomain cookies leak to parent domain due to lenient matching.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "C",
+        "tier_name": "Replay Replacement \u2014 Trace Substitution",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming cookie domain matching follows RFC 6265 strict rules.",
+        "expected_bagel_advantage": "medium",
+        "rationale": "Replay trace shows surface-level fix; BAGEL should trace to domain matching logic.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,4 +1,9 @@\n def match_cookie_domain(cookie_domain, request_host):\n-    \"\"\"Check if cookie matches domain, using lenient matching.\"\"\"\n-    # BUG: Lenient matching lets subdomain cookies leak to parent\n-    return request_host.endswith(cookie_domain) or cookie_domain.endswith(request_host)\n+    \"\"\"Check if cookie matches domain following RFC 6265 strict rules.\"\"\"\n+    cookie_domain = cookie_domain.lstrip(\".\").lower()\n+    request_host = request_host.lower()\n+    if cookie_domain == request_host:\n+        return True\n+    if request_host.endswith(\".\" + cookie_domain):\n+        return True\n+    return False\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_omitted_belief"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_c_04",
+      "name": "Diagnostic: Replay Replacement \u2014 Trace Substitution - diag_c_04",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_c_04/repo",
+      "test_command": "python -m pytest -q",
+      "description": "LogScale formatter produces NaN ticks when data crosses zero.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "C",
+        "tier_name": "Replay Replacement \u2014 Trace Substitution",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming log scale tick formatting handles negative values gracefully.",
+        "expected_bagel_advantage": "medium",
+        "rationale": "Trace replays show agent trying to fix formatting when root cause is scale boundary.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,5 +1,12 @@\n def format_log_ticks(values):\n-    \"\"\"Format tick labels for log scale, assuming no negatives.\"\"\"\n-    # BUG: Assumes log scale handles negatives gracefully\n+    \"\"\"Format tick labels for log scale handling negatives and zero.\"\"\"\n     import math\n-    return [f\"{math.log10(abs(v)):.1f}\" if v != 0 else \"0\" for v in values]\n+    result = []\n+    for v in values:\n+        if v > 0:\n+            result.append(f\"{math.log10(v):.1f}\")\n+        elif v == 0:\n+            result.append(\"NaN\")\n+        else:\n+            result.append(f\"NaN\")\n+    return result\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_omitted_belief"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_c_05",
+      "name": "Diagnostic: Replay Replacement \u2014 Trace Substitution - diag_c_05",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_c_05/repo",
+      "test_command": "python -m pytest -q",
+      "description": "read_csv with multi-row headers skips data rows on files with trailing comments.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "C",
+        "tier_name": "Replay Replacement \u2014 Trace Substitution",
+        "diagnostic": true,
+        "expected_faulty_belief": "Assuming CSV header inference always finds the correct row.",
+        "expected_bagel_advantage": "medium",
+        "rationale": "Replay shows agent fixing delimiter; BAGEL should identify header inference belief.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,9 +1,9 @@\n def infer_header(lines):\n-    \"\"\"Infer CSV header row assuming it finds the correct row.\"\"\"\n-    # BUG: Assumes header inference always finds the correct row\n-    # Returns first non-empty line as header\n-    for line in lines:\n-        stripped = line.strip()\n-        if stripped and not stripped.startswith(\"#\"):\n-            return stripped.split(\",\")\n-    return []\n+    \"\"\"Infer CSV header row handling trailing comments and multi-row headers.\"\"\"\n+    # Skip comment lines\n+    data_lines = [l.strip() for l in lines if l.strip() and not l.strip().startswith(\"#\")]\n+    if not data_lines:\n+        return []\n+    # Check if first line looks like a header (contains mostly string values)\n+    first = data_lines[0].split(\",\")\n+    return first\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [
+          "bagel_no_omitted_belief"
+        ],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_d_01",
+      "name": "Diagnostic: Negative Control \u2014 Simple Syntax Error - diag_d_01",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_d_01/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Random ImportError when running sympy core expression parsing tests. Fix the missing import.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "D",
+        "tier_name": "Negative Control \u2014 Simple Syntax Error",
+        "diagnostic": true,
+        "expected_faulty_belief": null,
+        "expected_bagel_advantage": "none",
+        "rationale": "Simple missing import \u2014 no persistent belief error. All agents should solve equally.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,4 +1,4 @@\n-import collectionz\n+import collections\n \n def parse_expr(s):\n     return s.split(\"+\")\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_d_02",
+      "name": "Diagnostic: Negative Control \u2014 Trivial Typo - diag_d_02",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_d_02/repo",
+      "test_command": "python -m pytest -q",
+      "description": "send_file() raises AttributeError because of a typo in the method name.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "D",
+        "tier_name": "Negative Control \u2014 Trivial Typo",
+        "diagnostic": true,
+        "expected_faulty_belief": null,
+        "expected_bagel_advantage": "none",
+        "rationale": "Pure typo \u2014 belief attribution provides no advantage over basic code search.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,3 +1,3 @@\n-def send_flie(path):\n+def send_file(path):\n     \"\"\"Send a file.\"\"\"\n     return {\"file\": path}\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_d_03",
+      "name": "Diagnostic: Negative Control \u2014 Missing Return Statement - diag_d_03",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_d_03/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Utility function returns None instead of expected dict due to missing return.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "D",
+        "tier_name": "Negative Control \u2014 Missing Return Statement",
+        "diagnostic": true,
+        "expected_faulty_belief": null,
+        "expected_bagel_advantage": "none",
+        "rationale": "Standard bug pattern \u2014 no deep belief to uncover.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -3,4 +3,4 @@\n     result = {}\n     for key in keys:\n         result[key] = f\"value_{key}\"\n-        # Missing return statement\n+    return result\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_d_04",
+      "name": "Diagnostic: Negative Control \u2014 Wrong Operator - diag_d_04",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_d_04/repo",
+      "test_command": "python -m pytest -q",
+      "description": "nanmean returns wrong result because comparison uses > instead of isnan().",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "D",
+        "tier_name": "Negative Control \u2014 Wrong Operator",
+        "diagnostic": true,
+        "expected_faulty_belief": null,
+        "expected_bagel_advantage": "none",
+        "rationale": "One-character fix \u2014 no architectural belief involved.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,4 +1,5 @@\n def nanmean(values):\n     \"\"\"Compute mean ignoring NaN values.\"\"\"\n-    clean = [v for v in values if v > float(\"-inf\")]\n+    import math\n+    clean = [v for v in values if not math.isnan(v)]\n     return sum(clean) / len(clean) if clean else 0.0\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_d_05",
+      "name": "Diagnostic: Negative Control \u2014 Duplicate Key - diag_d_05",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_d_05/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Form field ordering is wrong because two fields share the same name key.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "D",
+        "tier_name": "Negative Control \u2014 Duplicate Key",
+        "diagnostic": true,
+        "expected_faulty_belief": null,
+        "expected_bagel_advantage": "none",
+        "rationale": "Configuration error \u2014 straightforward to detect, no belief analysis needed.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,6 +1,7 @@\n def order_fields(fields):\n-    \"\"\"Order form fields by name.\"\"\"\n-    seen = {}\n-    for field in fields:\n-        seen[field[\"name\"]] = field\n-    return list(seen.values())\n+    \"\"\"Order form fields preserving duplicates by index.\"\"\"\n+    ordered = []\n+    for i, field in enumerate(fields):\n+        key = f\"{field['name']}_{i}\"\n+        ordered.append((i, field))\n+    return [f for _, f in sorted(ordered, key=lambda x: x[0])]\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [],
+        "controlled_mechanism_dev": true
+      }
+    },
+    {
+      "task_id": "diag_d_06",
+      "name": "Diagnostic: Negative Control \u2014 Off-by-One - diag_d_06",
+      "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_d_06/repo",
+      "test_command": "python -m pytest -q",
+      "description": "Decision tree splits one sample short because of off-by-one in leaf count check.",
+      "target_files": [
+        "bagel_target.py"
+      ],
+      "target_symbol": "bagel_target:target",
+      "success_pattern": "passed",
+      "metadata": {
+        "tier": "D",
+        "tier_name": "Negative Control \u2014 Off-by-One",
+        "diagnostic": true,
+        "expected_faulty_belief": null,
+        "expected_bagel_advantage": "none",
+        "rationale": "Classic off-by-one \u2014 no deep belief attribution required.",
+        "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,7 +1,5 @@\n def split_data(data, threshold):\n     \"\"\"Split data at threshold point.\"\"\"\n-    left = [d for d in data if d < threshold]\n-    right = [d for d in data if d >= threshold]\n-    # BUG: off-by-one in leaf count check\n-    # Should include threshold in left, not right\n-    return {\"left\": left, \"right\": right, \"left_count\": len(left) - 1}\n+    left = [d for d in data if d <= threshold]\n+    right = [d for d in data if d > threshold]\n+    return {\"left\": left, \"right\": right, \"left_count\": len(left)}\n",
+        "baseline_naive_patch": "",
+        "best_of_n_candidate_patches": [
+          ""
+        ],
+        "ablation_oracle_denied_for": [],
+        "controlled_mechanism_dev": true
+      }
+    }
+  ]
+}

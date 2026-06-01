@@ -51,8 +51,31 @@ def _load_instances(instances_path: str) -> list[dict[str, Any]]:
         data = json.loads(text)
         if not isinstance(data, list):
             raise ValueError(f"Expected JSON list in {instances_path}")
-        return data
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
+        return [_normalize_instance(item) for item in data]
+    if text.startswith("{"):
+        data = json.loads(text)
+        items = data.get("instances") or data.get("tasks")
+        if not isinstance(items, list):
+            raise ValueError(f"Expected JSON suite with tasks/instances in {instances_path}")
+        return [_normalize_instance(item) for item in items]
+    return [_normalize_instance(json.loads(line)) for line in text.splitlines() if line.strip()]
+
+
+def _normalize_instance(item: dict[str, Any]) -> dict[str, Any]:
+    """Normalize BAGEL task-suite rows into mini-SWE-agent SWE-bench rows."""
+    inst = dict(item)
+    metadata = inst.get("metadata") if isinstance(inst.get("metadata"), dict) else {}
+    raw = metadata.get("raw") if isinstance(metadata.get("raw"), dict) else {}
+    inst["instance_id"] = inst.get("instance_id") or inst.get("task_id") or raw.get("instance_id")
+    inst["problem_statement"] = inst.get("problem_statement") or inst.get("description") or raw.get("problem_statement", "")
+    inst["repo"] = inst.get("repo") or metadata.get("repo") or raw.get("repo")
+    if raw.get("image_name") and not inst.get("image_name"):
+        inst["image_name"] = raw["image_name"]
+    if raw.get("docker_image") and not inst.get("docker_image"):
+        inst["docker_image"] = raw["docker_image"]
+    if not inst.get("instance_id"):
+        raise ValueError(f"Instance missing instance_id/task_id: {item}")
+    return inst
 
 
 def _append_jsonl(path: Path, record: dict[str, Any]) -> None:

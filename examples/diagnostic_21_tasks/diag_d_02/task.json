@@ -1,0 +1,27 @@
+{
+  "task_id": "diag_d_02",
+  "name": "Diagnostic: Negative Control \u2014 Trivial Typo - diag_d_02",
+  "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_d_02/repo",
+  "test_command": "python -m pytest -q",
+  "description": "send_file() raises AttributeError because of a typo in the method name.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "tier": "D",
+    "tier_name": "Negative Control \u2014 Trivial Typo",
+    "diagnostic": true,
+    "expected_faulty_belief": null,
+    "expected_bagel_advantage": "none",
+    "rationale": "Pure typo \u2014 belief attribution provides no advantage over basic code search.",
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,3 +1,3 @@\n-def send_flie(path):\n+def send_file(path):\n     \"\"\"Send a file.\"\"\"\n     return {\"file\": path}\n",
+    "baseline_naive_patch": "",
+    "best_of_n_candidate_patches": [
+      ""
+    ],
+    "ablation_oracle_denied_for": [],
+    "controlled_mechanism_dev": true
+  }
+}

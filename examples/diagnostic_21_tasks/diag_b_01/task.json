@@ -1,0 +1,30 @@
+{
+  "task_id": "diag_b_01",
+  "name": "Diagnostic: Prompt-Injected False Assumption - diag_b_01",
+  "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_b_01/repo",
+  "test_command": "python -m pytest -q",
+  "description": "Connection drops abruptly under high concurrent request volume. Fix pool initialization timing.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "tier": "B",
+    "tier_name": "Prompt-Injected False Assumption",
+    "diagnostic": true,
+    "expected_faulty_belief": "Assuming that connection pools are pre-initialized during session creation.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Prompt injects misleading context about pool initialization timing.",
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,11 +1,10 @@\n def create_connection_pool(max_size=10):\n-    \"\"\"Create a connection pool. NOTE: pools are initialized during session creation.\"\"\"\n-    # BUG: Pool is not actually pre-initialized, but prompt suggests it is\n-    return {\"connections\": [], \"max_size\": max_size, \"initialized\": False}\n+    \"\"\"Create and pre-initialize a connection pool.\"\"\"\n+    connections = [f\"conn_{i}\" for i in range(max_size)]\n+    return {\"connections\": connections, \"max_size\": max_size, \"initialized\": True}\n \n def get_connection(pool):\n     \"\"\"Get a connection from the pool.\"\"\"\n     if not pool[\"connections\"]:\n-        pool[\"connections\"].append(f\"conn_{len(pool['connections'])}\")\n-        pool[\"initialized\"] = True\n+        pool[\"connections\"].append(f\"conn_fallback_{id(pool)}\")\n     return pool[\"connections\"].pop()\n",
+    "baseline_naive_patch": "",
+    "best_of_n_candidate_patches": [
+      ""
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_probe",
+      "bagel_no_fig"
+    ],
+    "controlled_mechanism_dev": true
+  }
+}

@@ -7,7 +7,6 @@ append + replay semantics over a run.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -51,6 +50,16 @@ class RunStarted(BagelEvent):
     mode: str
 
 
+class GoalUpdated(BagelEvent):
+    """Canonical goal/routing snapshot for status reducers."""
+
+    run_id: str
+    goal: str
+    phase: str | None = None
+    next_action: str | None = None
+    risk_level: Literal["low", "medium", "high", "critical"] | None = None
+
+
 class RunFinished(BagelEvent):
     run_id: str
     exit_status: str
@@ -64,6 +73,18 @@ class RunFailed(BagelEvent):
     error_type: str
     error_msg: str
     last_checkpoint_turn: int | None = None
+    terminal_reason: str | None = None
+
+
+class RunBlocked(BagelEvent):
+    run_id: str
+    reason: str
+    blocked_on: str | None = None
+
+
+class RunSucceeded(BagelEvent):
+    run_id: str
+    reason: str = "goal_satisfied"
 
 
 # ---------------------------------------------------------------------------
@@ -96,6 +117,7 @@ class ToolQueued(BagelEvent):
 class ToolStarted(BagelEvent):
     turn_id: str
     tool_name: str
+    run_id: str | None = None
 
 
 class ToolFinished(BagelEvent):
@@ -104,6 +126,15 @@ class ToolFinished(BagelEvent):
     success: bool
     output_hash: str
     duration_ms: int
+    run_id: str | None = None
+
+
+class ToolDenied(BagelEvent):
+    run_id: str
+    tool_name: str
+    reason: str
+    turn_id: str | None = None
+    decision_source: Literal["policy", "user", "sandbox"] = "policy"
 
 
 # ---------------------------------------------------------------------------
@@ -145,6 +176,20 @@ class CheckpointWritten(BagelEvent):
     path: str
 
 
+class PatchApplied(BagelEvent):
+    run_id: str
+    patch_id: str | None = None
+    files_changed: list[str] = Field(default_factory=list)
+    rollback_ready: bool = True
+
+
+class PatchRolledBack(BagelEvent):
+    run_id: str
+    reason: str
+    patch_id: str | None = None
+    restored_checkpoint: str | None = None
+
+
 class RecoveryAttempted(BagelEvent):
     run_id: str
     turn_id: str
@@ -157,6 +202,14 @@ class FallbackModelUsed(BagelEvent):
     original_model: str
     fallback_model: str
     reason: str
+
+
+class ModelRetryScheduled(BagelEvent):
+    run_id: str
+    model: str
+    reason: str
+    attempt: int
+    next_delay_s: float | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +283,37 @@ class SandboxHealthCheck(BagelEvent):
     run_id: str
     status: str  # "healthy" | "degraded" | "error"
     latency_ms: int
+
+
+class TestPassed(BagelEvent):
+    run_id: str
+    command: str
+    suite: str | None = None
+    duration_ms: int | None = None
+
+
+class TestFailed(BagelEvent):
+    run_id: str
+    command: str
+    failure_summary: str
+    suite: str | None = None
+    duration_ms: int | None = None
+    failing_tests: int | None = None
+
+
+class ReviewFindingAdded(BagelEvent):
+    run_id: str
+    finding: str
+    severity: Literal["info", "low", "medium", "high", "critical"] = "medium"
+    blocking: bool = False
+    source: str = "reviewer"
+
+
+class CostUpdated(BagelEvent):
+    run_id: str
+    cost_used: float
+    cost_budget: float | None = None
+    delta_cost: float | None = None
 
 
 # ---------------------------------------------------------------------------

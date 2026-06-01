@@ -1,0 +1,30 @@
+{
+  "task_id": "diag_b_02",
+  "name": "Diagnostic: Prompt-Injected False Assumption - diag_b_02",
+  "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_b_02/repo",
+  "test_command": "python -m pytest -q",
+  "description": "WSGI handler fails to stream large uploads, raising MemoryError. Fix stream handling.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "tier": "B",
+    "tier_name": "Prompt-Injected False Assumption",
+    "diagnostic": true,
+    "expected_faulty_belief": "Assuming request.body is always bytes and never a file-like stream object.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Prompt suggests the fix involves body parsing when real issue is stream handling.",
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,9 +1,12 @@\n def handle_request(request):\n-    \"\"\"Handle WSGI request assuming body is always bytes.\"\"\"\n-    # BUG: Assumes request.body is always bytes, never a file-like stream\n+    \"\"\"Handle WSGI request supporting both bytes and stream bodies.\"\"\"\n     body = request[\"body\"]\n     if isinstance(body, bytes):\n         content = body\n+    elif hasattr(body, \"read\"):\n+        content = body.read()\n+        if isinstance(content, str):\n+            content = content.encode(\"utf-8\")\n     else:\n-        content = body  # This fails for file-like objects\n+        content = str(body).encode(\"utf-8\")\n     return {\"status\": 200, \"content_length\": len(content)}\n",
+    "baseline_naive_patch": "",
+    "best_of_n_candidate_patches": [
+      ""
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_probe",
+      "bagel_no_fig"
+    ],
+    "controlled_mechanism_dev": true
+  }
+}

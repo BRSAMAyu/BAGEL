@@ -43,7 +43,7 @@ models:
     temperature: 1.0
     top_p: 0.95
     max_completion_tokens: 2048
-    timeout_seconds: 120
+    timeout_seconds: 300
     max_retries: 2
     allow_deterministic_fallback: true
     reasoning_split: false
@@ -56,7 +56,7 @@ models:
     temperature: 1.0
     top_p: 0.95
     max_completion_tokens: 2048
-    timeout_seconds: 120
+    timeout_seconds: 300
     max_retries: 2
     allow_deterministic_fallback: true
     reasoning_split: false

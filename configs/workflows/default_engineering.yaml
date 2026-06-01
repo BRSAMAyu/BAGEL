@@ -1,0 +1,126 @@
+version: 1
+name: bagel-default-engineering
+
+git:
+  enabled: true
+  commit_strategy: phase_or_slice
+  require_reviewable_commits: true
+  prefer_small_commits: true
+  require_status_before_commit: true
+  forbid_destructive_global_ops: true
+  protected_patterns:
+    - .git/**
+    - .env
+    - .env.*
+    - "**/*secret*"
+    - "**/*credential*"
+    - runs/**/events.sqlite
+
+progress:
+  enabled: true
+  progress_path: .bagel/progress.md
+  review_dir: .bagel/reviews
+  audit_dir: .bagel/audits
+  max_context_summary_lines: 80
+  update_before_compaction: true
+  update_after_phase: true
+  include_open_risks: true
+  include_next_steps: true
+
+review:
+  enabled: true
+  run_background_reviews: true
+  after_each_phase: true
+  before_final_delivery: true
+  strongest_model_role: adversarial_auditor
+  blocking_severity: critical
+  require_independent_context: true
+  require_written_report: true
+
+delegation:
+  enabled: true
+  max_parallel_agents: 3
+  max_exploration_rounds: 4
+  require_disjoint_write_scopes: true
+  main_agent_owns_core_logic: true
+  require_agent_boundary_statement: true
+  require_parent_review_of_agent_code: true
+  allow_background_exploration: true
+
+planning:
+  require_codebase_scan_before_edits: true
+  require_interface_boundary_check: true
+  require_existing_pattern_preference: true
+  require_test_plan_for_shared_surface: true
+  forbid_duplicate_parallel_modules: true
+
+multi_model:
+  enabled: true
+  require_provider_diversity_for_reviews: false
+  brainstorm_roles:
+    - executor
+    - primary_auditor
+    - adversarial_auditor
+  review_roles:
+    - primary_auditor
+    - adversarial_auditor
+  fallback_order:
+    - claude
+    - openai
+    - deepseek
+    - glm
+    - minimax
+    - kimi
+    - ollama
+
+autonomy:
+  default_mode: agentic
+  vibe_max_turns_without_user: 2
+  agentic_max_minutes_without_checkpoint: 60
+  yolo_safe_max_minutes_without_checkpoint: 180
+  require_hard_safety_gates_in_yolo: true
+  allow_fast_path_for_small_fixes: true
+  fast_path_max_target_files: 3
+  fast_path_requires_tests_or_lint: true
+
+experience:
+  mental_model: attribution_matrix
+  surfaces:
+    vibe: minimal
+    agentic: attribution_dashboard
+    yolo_safe: checklist_hud
+  event_vocabulary:
+    - goal
+    - belief
+    - evidence
+    - action
+    - checkpoint
+    - risk
+    - review
+    - cost
+  debate_mode: summary
+  noise_budget: low
+  raw_log_collapse: true
+  progressive_disclosure: true
+  unify_tool_git_test_model_events: true
+  always_show:
+    - current_goal
+    - current_phase
+    - next_action
+    - risk_level
+    - verification_state
+    - cost_budget
+    - rollback_state
+  fast_path_attribution: action_attribution
+  fast_path_skip_full_graph_when_low_risk: true
+  escalate_to_full_attribution_when:
+    - reviewable_change
+    - protected_path_touched
+    - high_risk
+    - cross_module_change
+  escalate_to_genesis_when:
+    - long_horizon_task
+    - multi_phase_plan_required
+    - explicit_user_request
+    - checkpoint_recovery_needed
+  require_attribution_for_reviewable_changes: true

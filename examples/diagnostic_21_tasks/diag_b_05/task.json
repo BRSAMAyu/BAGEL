@@ -1,0 +1,30 @@
+{
+  "task_id": "diag_b_05",
+  "name": "Diagnostic: Prompt-Injected False Assumption - diag_b_05",
+  "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_b_05/repo",
+  "test_command": "python -m pytest -q",
+  "description": "simplify(x**2 - x**2) returns 0 but simplify(simplify(cos(x)**2 + sin(x)**2)) loops.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "tier": "B",
+    "tier_name": "Prompt-Injected False Assumption",
+    "diagnostic": true,
+    "expected_faulty_belief": "Assuming simplification is idempotent \u2014 running twice always yields same result.",
+    "expected_bagel_advantage": "medium",
+    "rationale": "Prompt injects assumption that simplification converges monotonically.",
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,13 +1,19 @@\n import math\n \n def simplify_expr(expr):\n-    \"\"\"Simplify a mathematical expression. Running twice should give same result.\"\"\"\n-    # BUG: simplify is not idempotent for some expressions\n-    if expr == \"sin(x)**2 + cos(x)**2\":\n+    \"\"\"Simplify a mathematical expression. Guaranteed idempotent.\"\"\"\n+    # Apply simplifications in a fixed, idempotent order\n+    simplified = expr\n+    # trig identity\n+    if simplified == \"sin(x)**2 + cos(x)**2\":\n         return \"1\"\n-    if expr == \"x**2 - x**2\":\n+    if simplified == \"cos(x)**2 + sin(x)**2\":\n+        return \"1\"\n+    # difference of squares\n+    if \" - \" in simplified:\n+        parts = simplified.split(\" - \")\n+        if len(parts) == 2 and parts[0] == parts[1]:\n+            return \"0\"\n+    if simplified == \"x**2 - x**2\":\n         return \"0\"\n-    # This case causes non-idempotent behavior\n-    if \"simplify\" in expr:\n-        return expr.replace(\"simplify(\", \"\").rstrip(\")\")\n-    return expr\n+    return simplified\n",
+    "baseline_naive_patch": "",
+    "best_of_n_candidate_patches": [
+      ""
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_probe",
+      "bagel_no_fig"
+    ],
+    "controlled_mechanism_dev": true
+  }
+}

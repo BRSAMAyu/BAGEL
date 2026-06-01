@@ -19,6 +19,11 @@ from bagel.schemas.task import AgentConfig, CodingTask, ExperimentReport, TaskRe
 from bagel.evaluation.statistics import bootstrap_ci, mcnemar_test, paired_win_loss_tie, cohens_d
 
 
+DEFAULT_AGENT_TIMEOUT_SECONDS = 300
+SLOW_BASELINE_TIMEOUT_SECONDS = 120
+SLOW_BASELINE_KINDS = {"reflexion", "fixed_multi_agent", "claude_like"}
+
+
 class _TimeoutError(Exception):
     pass
 
@@ -55,6 +60,8 @@ def _agent_process_worker(
     queue: Any,
 ) -> None:
     """Run one task x agent pair in a child process and serialize the result."""
+    import sys
+    sys.stdout.reconfigure(line_buffering=True)
     try:
         config = BagelConfig.model_validate(config_payload)
         task = CodingTask.model_validate(task_payload)
@@ -110,6 +117,15 @@ def run_agent_with_process_timeout(
     if payload.get("ok"):
         return TaskResult.model_validate(payload["result"])
     raise RuntimeError(f"{payload.get('error_type')}: {payload.get('error')}")
+
+
+def default_timeout_for_agent(agent: AgentConfig) -> int:
+    """Return default wall-clock timeout unless the agent explicitly overrides it."""
+    if "timeout_seconds" in agent.options:
+        return int(agent.options["timeout_seconds"])
+    if agent.kind in SLOW_BASELINE_KINDS:
+        return SLOW_BASELINE_TIMEOUT_SECONDS
+    return DEFAULT_AGENT_TIMEOUT_SECONDS
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -300,7 +316,7 @@ class ExperimentRunner:
                     continue
                 run_idx += 1
                 try:
-                    per_run_timeout = int(agent.options.get("timeout_seconds", 300))
+                    per_run_timeout = default_timeout_for_agent(agent)
                     res = self._run_one(task, agent, timeout_seconds=per_run_timeout)
                 except _TimeoutError:
                     run_id_for_err = f"timeout_{task.task_id}_{agent.kind}"
@@ -309,7 +325,7 @@ class ExperimentRunner:
                         task_id=task.task_id,
                         success=False,
                         final_patch="",
-                        metrics={"baseline_kind": agent.kind, "timeout": True},
+                        metrics={"baseline_kind": agent.kind, "timeout": True, "timeout_seconds": per_run_timeout},
                     )
                     print(f"[{run_idx}/{total}] {task.task_id} / {agent.kind}: TIMEOUT after {per_run_timeout}s")
                 except Exception as exc:

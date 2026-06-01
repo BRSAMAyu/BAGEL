@@ -102,8 +102,8 @@ class ToolRegistry:
     def is_read_only(self, tool_name: str) -> bool:
         tool = self._tools.get(tool_name)
         if tool is None:
-            return True  # unknown tools treated as read-only (safe)
-        return getattr(tool, "is_read_only", True)
+            return False
+        return getattr(tool, "is_read_only", False)
 
     def check_permissions(self, tool_name: str, args: dict[str, Any], workspace: Path) -> str | None:
         """Run tool-specific permission check. Returns None if allowed, denial reason if not."""

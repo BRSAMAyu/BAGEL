@@ -5,9 +5,6 @@ select the best available mechanism (e.g. native tool calling vs. text parsing).
 """
 from __future__ import annotations
 
-from typing import Any
-
-
 PROVIDER_CAPABILITIES: dict[str, dict[str, bool]] = {
     "claude": {
         "structured_output": True,
@@ -59,6 +56,33 @@ PROVIDER_CAPABILITIES: dict[str, dict[str, bool]] = {
     },
 }
 
+PROVIDER_METADATA: dict[str, dict[str, str]] = {
+    "claude": {
+        "backend": "anthropic_messages_api",
+        "tool_call_protocol": "native",
+    },
+    "openai": {
+        "backend": "openai_chat_completions",
+        "tool_call_protocol": "native",
+    },
+    "minimax": {
+        "backend": "openai_compatible_chat",
+        "tool_call_protocol": "text_fallback",
+    },
+    "glm": {
+        "backend": "openai_compatible_chat",
+        "tool_call_protocol": "text_fallback",
+    },
+    "ollama": {
+        "backend": "ollama_chat",
+        "tool_call_protocol": "text_fallback",
+    },
+    "mock": {
+        "backend": "mock",
+        "tool_call_protocol": "text_fallback",
+    },
+}
+
 
 def get_capability(provider: str, capability: str) -> bool:
     """Return whether *provider* supports *capability*.
@@ -71,3 +95,8 @@ def get_capability(provider: str, capability: str) -> bool:
 def supports_native_tool_use(provider: str) -> bool:
     """Shorthand for checking native tool calling support."""
     return get_capability(provider, "native_tool_use")
+
+
+def get_provider_metadata(provider: str) -> dict[str, str]:
+    """Return provider metadata used in provenance/event records."""
+    return dict(PROVIDER_METADATA.get(provider, {"backend": "unknown", "tool_call_protocol": "unknown"}))

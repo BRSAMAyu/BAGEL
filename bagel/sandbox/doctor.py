@@ -14,6 +14,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from bagel.platform import collect_platform_info
+
 
 @dataclass
 class SandboxCapability:
@@ -23,11 +25,14 @@ class SandboxCapability:
 
 
 def check_platform() -> dict[str, str]:
+    pinfo = collect_platform_info()
     return {
-        "system": platform.system(),
-        "release": platform.release(),
-        "machine": platform.machine(),
-        "python": platform.python_version(),
+        "system": pinfo.system,
+        "release": pinfo.release,
+        "machine": pinfo.machine,
+        "python": pinfo.python_version,
+        "shell": pinfo.default_shell,
+        "encoding": pinfo.filesystem_encoding,
     }
 
 
@@ -139,6 +144,20 @@ def check_windows_shells() -> SandboxCapability:
     if shells:
         return SandboxCapability("windows_shells", True, "; ".join(shells))
     return SandboxCapability("windows_shells", False, "cmd/powershell/pwsh not found in PATH")
+
+
+def check_windows_utf8_console() -> SandboxCapability:
+    """Check UTF-8 console capability on Windows."""
+    if platform.system() != "Windows":
+        return SandboxCapability("windows_utf8_console", False, "Only relevant on Windows")
+    info = collect_platform_info()
+    if info.supports_utf8_console:
+        return SandboxCapability("windows_utf8_console", True, "UTF-8 console mode available")
+    return SandboxCapability(
+        "windows_utf8_console",
+        False,
+        "UTF-8 console mode not detected (set PYTHONUTF8=1 or use UTF-8 code page)",
+    )
 
 
 def check_windows_restricted_token() -> SandboxCapability:
@@ -287,6 +306,7 @@ def run_diagnostics() -> list[SandboxCapability]:
         check_bubblewrap(),
         check_landlock(),
         check_windows_shells(),
+        check_windows_utf8_console(),
         check_windows_restricted_token(),
         check_windows_long_paths(),
         check_network_isolation(),

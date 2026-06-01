@@ -232,6 +232,12 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
             "tool_call_count": 0,
             "valid_probe_rate": 0.0,
             "noisy_probe_rate": 0.0,
+            "probe_proposed_count": 0,
+            "probe_sanity_accepted_count": 0,
+            "probe_rejected_count": 0,
+            "probe_executed_count": 0,
+            "probe_valid_count": 0,
+            "probe_noisy_count": 0,
             "recovery_after_first_failure": False,
             "cost_to_success": None,
             "wasted_retry_ratio": 0.0,
@@ -374,7 +380,7 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
             # -- Attribution cycle --
             is_final_delivery = iteration >= max_iterations
             cycle = self.attribution_cycle(run_id, task, workspace, store, fig, feedback, is_final_delivery=is_final_delivery)
-            metrics.update(cycle["metrics"])
+            self._merge_attribution_metrics(metrics, cycle["metrics"])
             decision: ArbiterDecision = cycle["decision"]
             safe = cycle["safe"]
 
@@ -519,6 +525,46 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
             return self._finalize(False, run_id, task, workspace, fig, store, metrics, started)
 
         return self._finalize(True, run_id, task, workspace, fig, store, metrics, started)
+
+    def _merge_attribution_metrics(self, metrics: dict[str, Any], cycle_metrics: dict[str, Any]) -> None:
+        """Merge attribution-cycle metrics without erasing earlier evidence.
+
+        Probe and feedback-shift metrics are run-level observables. A later
+        attribution cycle with no executable probe must not overwrite a
+        previous cycle that produced valid probe evidence.
+        """
+        count_keys = {
+            "probe_proposed_count",
+            "probe_sanity_accepted_count",
+            "probe_rejected_count",
+            "probe_executed_count",
+            "probe_valid_count",
+            "probe_noisy_count",
+        }
+        max_keys = {
+            "entropy_reduction",
+            "interventional_feedback_shift",
+            "feedback_tvd",
+            "improve_score",
+            "valid_revision_rate",
+            "fidelity_pass_rate",
+            "improve_positive_rate",
+        }
+        for key, value in cycle_metrics.items():
+            if key in count_keys:
+                metrics[key] = metrics.get(key, 0) + int(value or 0)
+            elif key in max_keys:
+                metrics[key] = max(float(metrics.get(key, 0.0) or 0.0), float(value or 0.0))
+            elif key == "unsafe_revision_rate":
+                metrics[key] = max(float(metrics.get(key, 0.0) or 0.0), float(value or 0.0))
+            elif key not in {"valid_probe_rate", "noisy_probe_rate"}:
+                metrics[key] = value
+
+        executed = int(metrics.get("probe_executed_count", 0) or 0)
+        valid = int(metrics.get("probe_valid_count", 0) or 0)
+        noisy = int(metrics.get("probe_noisy_count", 0) or 0)
+        metrics["valid_probe_rate"] = valid / executed if executed else 0.0
+        metrics["noisy_probe_rate"] = noisy / executed if executed else 0.0
 
     def _retry_repair(
         self,
@@ -1010,6 +1056,9 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
 
         # -- Probe execution phase --
         probe_feedback: list[FeedbackNode] = []
+        probe_proposed_count = 0
+        probe_sanity_accepted_count = 0
+        probe_rejected_count = 0
         if lazy_tier >= 2 and decision.decision in {"request_probe", "trigger_heterogeneous_audit", "revise_belief"}:
             proposed = self.probe_engine.propose_from_decision(decision, task.target_symbol)
             proposed.extend(ProbeProposal.model_validate(item) for item in audit_probes)
@@ -1055,7 +1104,10 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
                 import random
                 rng = random.Random(task.task_id + str(feedback.feedback_id))
                 rng.shuffle(deduped)
-            for probe in deduped[:probe_limit]:
+            executed_probe_count = 0
+            for probe in deduped:
+                if executed_probe_count >= probe_limit:
+                    break
                 if self.probe_degradation.should_skip(probe):
                     self._event(
                         store,
@@ -1076,16 +1128,20 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
                                 self._event(store, run_id, task.task_id, fig, EventType.BeliefRevised, {"belief": updated.model_dump(mode="json"), "reason": "undecidable_probe_family_skipped"}, actor="runtime")
                     continue
                 fig.add_probe(probe)
+                probe_proposed_count += 1
                 self._event(store, run_id, task.task_id, fig, EventType.ProbeProposed, probe.model_dump(mode="json"), actor="probe_engine")
                 sanity = self.probe_sanity.check(probe, workspace.root)
                 self._event(store, run_id, task.task_id, fig, EventType.ProbeSanityChecked, sanity.model_dump(mode="json"), actor="probe_sanity")
                 if sanity.accepted:
+                    probe_sanity_accepted_count += 1
                     result = self._execute_probe_with_volatility(probe, workspace, task)
+                    executed_probe_count += 1
                     degradation_state = self.probe_degradation.observe(probe, result.feedback)
                     result = result.model_copy(update={"degradation_state": degradation_state})
                     fig.add_feedback(result.feedback)
                     probe_feedback.append(result.feedback)
                     self._event(store, run_id, task.task_id, fig, EventType.ProbeExecuted, result.model_dump(mode="json"), actor="probe_engine")
+                    self._event(store, run_id, task.task_id, fig, EventType.ProbeResultReceived, result.feedback.model_dump(mode="json"), actor="probe_engine")
                     self._event(store, run_id, task.task_id, fig, EventType.SignalQualityLabeled, {"feedback_id": result.feedback.feedback_id, "signal_quality": result.feedback.signal_quality}, actor="probe_engine")
                     if degradation_state == "undecidable_cluster":
                         self._event(
@@ -1110,6 +1166,40 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
                         generated_path = Path(generated)
                         if generated_path.exists():
                             generated_path.unlink()
+                else:
+                    probe_rejected_count += 1
+
+            if executed_probe_count == 0 and probe_limit > 0 and decision.target_beliefs:
+                fallback_probe = ProbeProposal(
+                    target_beliefs=decision.target_beliefs[:1],
+                    target_invariant="API contract and failure trace consistency",
+                    mutation_operator="api_contract_violation",
+                    expected_discrimination=(
+                        "Static fallback probe records whether the targeted "
+                        "belief remains compatible with the observed failure trace."
+                    ),
+                    probe_type="static_check",
+                    expected_outcomes={
+                        "pass": "belief remains plausible under static contract check",
+                        "fail": "belief contradicted by static contract check",
+                    },
+                    target_symbol=task.target_symbol,
+                )
+                fig.add_probe(fallback_probe)
+                probe_proposed_count += 1
+                self._event(store, run_id, task.task_id, fig, EventType.ProbeProposed, fallback_probe.model_dump(mode="json"), actor="probe_engine")
+                sanity = self.probe_sanity.check(fallback_probe, workspace.root)
+                self._event(store, run_id, task.task_id, fig, EventType.ProbeSanityChecked, sanity.model_dump(mode="json"), actor="probe_sanity")
+                if sanity.accepted:
+                    probe_sanity_accepted_count += 1
+                    result = self._execute_probe_with_volatility(fallback_probe, workspace, task)
+                    fig.add_feedback(result.feedback)
+                    probe_feedback.append(result.feedback)
+                    self._event(store, run_id, task.task_id, fig, EventType.ProbeExecuted, result.model_dump(mode="json"), actor="probe_engine")
+                    self._event(store, run_id, task.task_id, fig, EventType.ProbeResultReceived, result.feedback.model_dump(mode="json"), actor="probe_engine")
+                    self._event(store, run_id, task.task_id, fig, EventType.SignalQualityLabeled, {"feedback_id": result.feedback.feedback_id, "signal_quality": result.feedback.signal_quality}, actor="probe_engine")
+                else:
+                    probe_rejected_count += 1
 
         # Re-evaluate with probe results
         if probe_feedback:
@@ -1176,6 +1266,12 @@ class BagelRuntime(MetricsMixin, ExecutionMixin, FinalizationMixin):
             "metrics": {
                 "valid_probe_rate": valid / max(1, total_probes),
                 "noisy_probe_rate": noisy / max(1, total_probes),
+                "probe_proposed_count": probe_proposed_count,
+                "probe_sanity_accepted_count": probe_sanity_accepted_count,
+                "probe_rejected_count": probe_rejected_count,
+                "probe_executed_count": total_probes,
+                "probe_valid_count": valid,
+                "probe_noisy_count": noisy,
                 "entropy_reduction": max(0.0, 1.0 - decision.entropy),
                 "interventional_feedback_shift": estimate_interventional_feedback_shift([feedback], probe_feedback) if probe_feedback else 0.0,
                 "feedback_tvd": estimate_discrete_tvd([feedback], probe_feedback) if probe_feedback else 0.0,

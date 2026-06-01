@@ -102,6 +102,7 @@ def test_bagel_full_hides_oracle_metadata_by_default(mock_repo_path, monkeypatch
             "baseline_naive_patch": "naive",
             "expected_faulty_belief": "answer",
             "expected_probe_type": "answer_probe",
+            "gold_patch": "diff --git a/src/core.py b/src/core.py\n",
             "mechanism_family": "shape_broadcasting",
         },
     )
@@ -114,6 +115,7 @@ def test_bagel_full_hides_oracle_metadata_by_default(mock_repo_path, monkeypatch
     assert "baseline_naive_patch" not in seen_metadata
     assert "expected_faulty_belief" not in seen_metadata
     assert "expected_probe_type" not in seen_metadata
+    assert "gold_patch" not in seen_metadata
     assert seen_metadata["mechanism_family"] == "shape_broadcasting"
 
 
@@ -210,3 +212,43 @@ def test_no_fig_ablation_is_stronger_than_no_probe():
     assert no_fig.arbiter.entropy_threshold == 999.0
     assert no_probe.probe.max_probes_per_failure == 0
     assert no_probe.static_analysis.shadow_graph_projection is True
+
+
+def test_swebench_target_files_do_not_use_gold_patch_by_default(mock_repo_path):
+    runner = BaselineRunner(BagelConfig())
+    task = CodingTask(
+        name="swebench_public",
+        description="Fix a public SWE-bench task",
+        repo_path=str(mock_repo_path),
+        target_files=[],
+        test_command="pytest",
+        metadata={
+            "fail_to_pass": ["tests/test_public.py::test_bug"],
+            "gold_patch": "diff --git a/src/core.py b/src/core.py\n--- a/src/core.py\n+++ b/src/core.py\n",
+        },
+    )
+
+    assert runner._derive_swebench_target_files(task) == []
+
+
+def test_swebench_gold_patch_target_files_require_explicit_oracle_opt_in(mock_repo_path):
+    runner = BaselineRunner(BagelConfig())
+    task = CodingTask(
+        name="swebench_controlled",
+        description="Controlled oracle localization diagnostic",
+        repo_path=str(mock_repo_path),
+        target_files=[],
+        test_command="pytest",
+        metadata={
+            "allow_gold_patch_target_files": True,
+            "fail_to_pass": ["tests/test_public.py::test_bug"],
+            "gold_patch": (
+                "diff --git a/tests/test_core.py b/tests/test_core.py\n"
+                "--- a/tests/test_core.py\n+++ b/tests/test_core.py\n"
+                "diff --git a/src/core.py b/src/core.py\n"
+                "--- a/src/core.py\n+++ b/src/core.py\n"
+            ),
+        },
+    )
+
+    assert runner._derive_swebench_target_files(task) == ["src/core.py"]

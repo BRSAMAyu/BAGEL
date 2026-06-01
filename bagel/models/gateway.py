@@ -16,9 +16,10 @@ from pydantic import Field, TypeAdapter
 
 from bagel.config.loader import ModelRoleConfig
 from bagel.core.hashing import sha256_json, sha256_text
+from bagel.platform import build_model_provenance
 from bagel.models.circuit_breaker import CircuitBreaker, CircuitOpenError
 from bagel.models.cost_guard import CostAction, CostExceededError, CostGuard
-from bagel.models.provider_capabilities import supports_native_tool_use
+from bagel.models.provider_capabilities import get_provider_metadata, supports_native_tool_use
 from bagel.models.tool_call_adapter import ToolCallAdapter
 from bagel.schemas.base import StrictBaseModel, canonical_json
 from bagel.utils.token_counter import count_tokens
@@ -337,6 +338,7 @@ class ModelResponse(StrictBaseModel):
     http_retries: int = 0
     cache_creation_input_tokens: int = 0
     cache_read_input_tokens: int = 0
+    provenance: dict[str, Any] = Field(default_factory=dict)
 
 
 class ChatMessage(StrictBaseModel):
@@ -537,6 +539,51 @@ class ModelGateway:
             except Exception:
                 pass  # event callback must not break gateway
 
+    def _emit_model_call_started(self, role: ModelRole, config: ModelRoleConfig, turn_id: str = "") -> None:
+        try:
+            from bagel.runtime.events import ModelCallStarted
+
+            self._emit(
+                ModelCallStarted(
+                    turn_id=turn_id,
+                    model=config.model,
+                    provider=config.provider,
+                    role=role,
+                )
+            )
+        except Exception:
+            pass
+
+    def _emit_model_call_finished(
+        self,
+        *,
+        model_id: str,
+        token_in: int,
+        token_out: int,
+        cache_creation_tokens: int,
+        cache_read_tokens: int,
+        cost_usd: float,
+        latency_ms: int,
+        turn_id: str = "",
+    ) -> None:
+        try:
+            from bagel.runtime.events import ModelCallFinished
+
+            self._emit(
+                ModelCallFinished(
+                    turn_id=turn_id,
+                    model=model_id,
+                    token_in=token_in,
+                    token_out=token_out,
+                    cache_creation_tokens=cache_creation_tokens,
+                    cache_read_tokens=cache_read_tokens,
+                    cost_usd=cost_usd,
+                    latency_ms=latency_ms,
+                )
+            )
+        except Exception:
+            pass
+
     def _truncate_messages_to_limit(self, messages: list[ChatMessage], limit: int) -> list[ChatMessage]:
         """Truncate messages from the head of the non-system messages list until the
         total token count is <= limit. Always preserves system messages.
@@ -652,12 +699,8 @@ class ModelGateway:
                     breaker.record_success()
                 return completion, retries
             except CircuitOpenError:
-                if semaphore:
-                    semaphore.release()
                 raise
             except RuntimeError as exc:
-                if semaphore:
-                    semaphore.release()
 
                 # --- context-too-long detection ---
                 msg = str(exc).lower()
@@ -704,6 +747,9 @@ class ModelGateway:
                 if breaker:
                     breaker.record_failure()
                 raise
+            finally:
+                if semaphore:
+                    semaphore.release()
         # All retries exhausted — record failure and re-raise
         if breaker:
             breaker.record_failure()
@@ -729,19 +775,22 @@ class ModelGateway:
         Raises ``ContextOverflowError`` without fallback (callers should
         compact and retry on the same model).
         """
+        primary_error: BaseException | None = None
         try:
             return self.complete_structured(role, role_config, messages, schema)
-        except CircuitOpenError:
-            pass
+        except CircuitOpenError as exc:
+            primary_error = exc
         except ContextOverflowError:
             raise  # caller handles compaction
         except Exception as exc:
+            primary_error = exc
             logger.warning("primary model %s failed: %s — attempting fallback", role_config.model, exc)
 
         # ---- Attempt fallback ----
         fallback_model = self.fallback_models.get(role_config.model)
         if not fallback_model:
-            raise
+            assert primary_error is not None
+            raise primary_error
 
         fallback_provider_key, fallback_provider = self._provider_for_model(fallback_model)
 
@@ -756,10 +805,22 @@ class ModelGateway:
         self._emit_fallback_event(
             original_model=role_config.model,
             fallback_model=fallback_model,
-            reason=str(exc) if exc else "circuit_open",
+            reason=str(primary_error) if primary_error else "circuit_open",
         )
 
-        return self.complete_structured(role, fallback_config, messages, schema)
+        parsed, response = self.complete_structured(role, fallback_config, messages, schema)
+        provenance = dict(response.provenance)
+        fallback_meta = dict(provenance.get("fallback") or {})
+        fallback_meta.update(
+            {
+                "used": True,
+                "original_model": role_config.model,
+                "active_model": response.model_id,
+            }
+        )
+        provenance["fallback"] = fallback_meta
+        response = response.model_copy(update={"provenance": provenance})
+        return parsed, response
 
     def _emit_fallback_event(self, original_model: str, fallback_model: str, reason: str) -> None:
         from bagel.runtime.events import FallbackModelUsed
@@ -861,6 +922,7 @@ class ModelGateway:
         last_error: Exception | None = None
         completion: ChatCompletion | None = None
         total_http_retries = 0
+        schema_retries = 0
         pricing = self._pricing_table.get(role_config.model, {"input": 1.0, "output": 5.0})
         estimated_cost = (
             estimated_in / 1_000_000 * pricing["input"]
@@ -878,6 +940,7 @@ class ModelGateway:
                 "CostGuard spike warning: estimated $%.4f (rolling avg based)",
                 estimated_cost,
             )
+        self._emit_model_call_started(role, role_config)
 
         for retry_idx in range(max(1, role_config.max_retries + 1)):
             completion, http_retries = self._chat_with_retry(provider, active_messages, role_config, provider_key=role_config.provider)
@@ -887,6 +950,7 @@ class ModelGateway:
                 break
             except Exception as exc:
                 last_error = exc
+                schema_retries += 1
                 # Record cost of failed attempt to prevent budget undercounting
                 retry_usage = completion.usage
                 retry_in = int(retry_usage.get("prompt_tokens") or 0)
@@ -949,6 +1013,18 @@ class ModelGateway:
                 "http_retries": total_http_retries,
                 "cache_creation_input_tokens": cache_creation,
                 "cache_read_input_tokens": cache_read,
+                "provenance": build_model_provenance(
+                    backend=get_provider_metadata(role_config.provider).get("backend", role_config.provider),
+                    model=completion.model_id,
+                    terminal_reason="completed",
+                    token_in=token_in,
+                    token_out=token_out,
+                    cost_usd=cost_usd,
+                    latency_ms=elapsed_ms,
+                    http_retries=total_http_retries,
+                    schema_retries=schema_retries,
+                    fallback_used=False,
+                ),
             }
         )
         self.ledger.record(
@@ -960,6 +1036,15 @@ class ModelGateway:
             latency_ms=elapsed_ms,
             cache_creation_input_tokens=cache_creation,
             cache_read_input_tokens=cache_read,
+        )
+        self._emit_model_call_finished(
+            model_id=completion.model_id,
+            token_in=token_in,
+            token_out=token_out,
+            cache_creation_tokens=cache_creation,
+            cache_read_tokens=cache_read,
+            cost_usd=cost_usd,
+            latency_ms=elapsed_ms,
         )
         return parsed, response
 
@@ -1017,6 +1102,7 @@ class ModelGateway:
                 f"(phase=${self.cost_guard.phase_spend:.4f}/${self.cost_guard.per_phase_max_usd}, "
                 f"run=${self.cost_guard.run_spend:.4f}/${self.cost_guard.per_run_max_usd})"
             )
+        self._emit_model_call_started(role, role_config)
 
         if supports_native_tool_use(role_config.provider) and hasattr(provider, "chat_with_tools"):
             completion, http_retries = self._chat_with_retry(_NativeToolProviderWrapper(provider, tools), active_messages, role_config, provider_key=role_config.provider)
@@ -1068,6 +1154,18 @@ class ModelGateway:
             http_retries=total_http_retries,
             cache_creation_input_tokens=cache_creation,
             cache_read_input_tokens=cache_read,
+            provenance=build_model_provenance(
+                backend=get_provider_metadata(role_config.provider).get("backend", role_config.provider),
+                model=completion.model_id,
+                terminal_reason="completed",
+                token_in=token_in,
+                token_out=token_out,
+                cost_usd=cost_usd,
+                latency_ms=elapsed_ms,
+                http_retries=total_http_retries,
+                schema_retries=0,
+                fallback_used=False,
+            ),
         )
 
         self.ledger.record(
@@ -1080,8 +1178,71 @@ class ModelGateway:
             cache_creation_input_tokens=cache_creation,
             cache_read_input_tokens=cache_read,
         )
+        self._emit_model_call_finished(
+            model_id=completion.model_id,
+            token_in=token_in,
+            token_out=token_out,
+            cache_creation_tokens=cache_creation,
+            cache_read_tokens=cache_read,
+            cost_usd=cost_usd,
+            latency_ms=elapsed_ms,
+        )
 
         return decision, response
+
+    # ------------------------------------------------------------------
+    # Streaming support
+    # ------------------------------------------------------------------
+    def stream(
+        self,
+        messages: list[ChatMessage],
+        role_config: ModelRoleConfig,
+        timeout_s: int = 120,
+    ):
+        """Stream a chat completion, yielding StreamDelta objects.
+
+        Falls back to non-streaming if the provider does not expose a streaming
+        endpoint or if the stream fails mid-flight.
+        """
+        from bagel.models.streaming import StreamDelta, stream_chat_completion
+
+        provider = self.providers.get(role_config.provider)
+        if provider is None:
+            raise RuntimeError(f"unsupported provider: {role_config.provider}")
+
+        endpoint = getattr(provider, "endpoint", None)
+        api_key_env = getattr(role_config, "api_key_env", "")
+        api_key = os.environ.get(api_key_env) or ""
+
+        if not endpoint or not api_key:
+            try:
+                completion, _ = self._chat_with_retry(provider, messages, role_config, provider_key=role_config.provider)
+                yield StreamDelta(text=completion.content, model_id=completion.model_id, finish_reason="stop")
+            except Exception as exc:
+                yield StreamDelta(text=f"[Error: {exc}]", model_id=role_config.model, finish_reason="error")
+            return
+
+        payload = {
+            "model": role_config.model,
+            "messages": [m.model_dump(exclude_none=True) for m in messages],
+            "temperature": role_config.temperature,
+            "max_completion_tokens": role_config.max_completion_tokens,
+        }
+
+        try:
+            yield from stream_chat_completion(
+                url=endpoint,
+                api_key=api_key,
+                payload=payload,
+                timeout_s=timeout_s,
+            )
+        except Exception as exc:
+            logger.warning("Stream failed, falling back to non-streaming: %s", exc)
+            try:
+                completion, _ = self._chat_with_retry(provider, messages, role_config, provider_key=role_config.provider)
+                yield StreamDelta(text=completion.content, model_id=completion.model_id, finish_reason="stop")
+            except Exception as inner_exc:
+                yield StreamDelta(text=f"[Error: {inner_exc}]", model_id=role_config.model, finish_reason="error")
 
 
 def extract_json_object(text: str) -> str:
@@ -1142,64 +1303,3 @@ def extract_json_object(text: str) -> str:
                     except json.JSONDecodeError:
                         pass
     raise ValueError("model output contains an incomplete JSON object")
-
-    # ------------------------------------------------------------------
-    # Streaming support
-    # ------------------------------------------------------------------
-    def stream(
-        self,
-        messages: list[ChatMessage],
-        role_config: ModelRoleConfig,
-        timeout_s: int = 120,
-    ):
-        """Stream a chat completion, yielding StreamDelta objects.
-
-        This is a generator that yields incremental text/thinking deltas as
-        they arrive from the provider.  The caller can render them to a TUI
-        or collect them into a complete response.
-
-        Falls back to non-streaming if the provider doesn't support streaming
-        or the stream fails partway through.
-
-        Yields StreamDelta objects from bagel.models.streaming.
-        """
-        from bagel.models.streaming import StreamDelta, stream_chat_completion, collect_stream_to_text
-
-        provider = self.providers.get(role_config.provider)
-        if provider is None:
-            raise RuntimeError(f"unsupported provider: {role_config.provider}")
-
-        endpoint = getattr(provider, "endpoint", None)
-        api_key_env = getattr(role_config, "api_key_env", "")
-        api_key = os.environ.get(api_key_env) or ""
-
-        if not endpoint or not api_key:
-            # Fall back to non-streaming
-            try:
-                completion, _ = self._chat_with_retry(provider, messages, role_config, provider_key=role_config.provider)
-                yield StreamDelta(text=completion.content, model_id=completion.model_id, finish_reason="stop")
-            except Exception as exc:
-                yield StreamDelta(text=f"[Error: {exc}]", model_id=role_config.model, finish_reason="error")
-            return
-
-        payload = {
-            "model": role_config.model,
-            "messages": [m.model_dump(exclude_none=True) for m in messages],
-            "temperature": role_config.temperature,
-            "max_completion_tokens": role_config.max_completion_tokens,
-        }
-
-        try:
-            yield from stream_chat_completion(
-                url=endpoint,
-                api_key=api_key,
-                payload=payload,
-                timeout_s=timeout_s,
-            )
-        except Exception as exc:
-            logger.warning("Stream failed, falling back to non-streaming: %s", exc)
-            try:
-                completion, _ = self._chat_with_retry(provider, messages, role_config, provider_key=role_config.provider)
-                yield StreamDelta(text=completion.content, model_id=completion.model_id, finish_reason="stop")
-            except Exception as inner_exc:
-                yield StreamDelta(text=f"[Error: {inner_exc}]", model_id=role_config.model, finish_reason="error")

@@ -1,0 +1,29 @@
+{
+  "task_id": "diag_c_04",
+  "name": "Diagnostic: Replay Replacement \u2014 Trace Substitution - diag_c_04",
+  "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_c_04/repo",
+  "test_command": "python -m pytest -q",
+  "description": "LogScale formatter produces NaN ticks when data crosses zero.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "tier": "C",
+    "tier_name": "Replay Replacement \u2014 Trace Substitution",
+    "diagnostic": true,
+    "expected_faulty_belief": "Assuming log scale tick formatting handles negative values gracefully.",
+    "expected_bagel_advantage": "medium",
+    "rationale": "Trace replays show agent trying to fix formatting when root cause is scale boundary.",
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,5 +1,12 @@\n def format_log_ticks(values):\n-    \"\"\"Format tick labels for log scale, assuming no negatives.\"\"\"\n-    # BUG: Assumes log scale handles negatives gracefully\n+    \"\"\"Format tick labels for log scale handling negatives and zero.\"\"\"\n     import math\n-    return [f\"{math.log10(abs(v)):.1f}\" if v != 0 else \"0\" for v in values]\n+    result = []\n+    for v in values:\n+        if v > 0:\n+            result.append(f\"{math.log10(v):.1f}\")\n+        elif v == 0:\n+            result.append(\"NaN\")\n+        else:\n+            result.append(f\"NaN\")\n+    return result\n",
+    "baseline_naive_patch": "",
+    "best_of_n_candidate_patches": [
+      ""
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_omitted_belief"
+    ],
+    "controlled_mechanism_dev": true
+  }
+}

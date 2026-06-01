@@ -23,6 +23,7 @@ from bagel.models.gateway import (
 from bagel.models.provider_capabilities import (
     PROVIDER_CAPABILITIES,
     get_capability,
+    get_provider_metadata,
     supports_native_tool_use,
 )
 from bagel.models.tool_call_adapter import ToolCallAdapter
@@ -409,6 +410,12 @@ def test_supports_native_tool_use():
     assert supports_native_tool_use("openai") is True
     assert supports_native_tool_use("minimax") is False
     assert supports_native_tool_use("mock") is False
+
+
+def test_provider_metadata():
+    md = get_provider_metadata("openai")
+    assert md["backend"] == "openai_chat_completions"
+    assert md["tool_call_protocol"] == "native"
 
 
 # ---------------------------------------------------------------------------

@@ -4,8 +4,21 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from bagel.evaluation.runner import ExperimentRunner
+from bagel.evaluation.runner import ExperimentRunner, default_timeout_for_agent
 from bagel.schemas.task import AgentConfig, CodingTask, TaskResult
+
+
+def test_default_timeout_for_agent_caps_known_slow_baselines():
+    assert default_timeout_for_agent(AgentConfig(name="r", kind="reflexion")) == 120
+    assert default_timeout_for_agent(AgentConfig(name="m", kind="fixed_multi_agent")) == 120
+    assert default_timeout_for_agent(AgentConfig(name="c", kind="claude_like")) == 120
+    assert default_timeout_for_agent(AgentConfig(name="s", kind="single_pass")) == 300
+
+
+def test_default_timeout_for_agent_preserves_explicit_override():
+    agent = AgentConfig(name="slow", kind="reflexion", options={"timeout_seconds": 77})
+
+    assert default_timeout_for_agent(agent) == 77
 
 
 def test_run_validation_suite(tmp_path):

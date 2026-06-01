@@ -18,7 +18,12 @@ from bagel.models.gateway import (
     load_pricing_table,
 )
 from bagel.models.cost_guard import CostAction, CostExceededError, CostGuard
-from bagel.models.provider_capabilities import PROVIDER_CAPABILITIES, get_capability, supports_native_tool_use
+from bagel.models.provider_capabilities import (
+    PROVIDER_CAPABILITIES,
+    get_capability,
+    get_provider_metadata,
+    supports_native_tool_use,
+)
 from bagel.models.tool_call_adapter import ToolCallAdapter
 from bagel.models.prompts import PromptRegistry as _PromptRegistryLegacy, prompt_registry_snapshot
 
@@ -47,6 +52,7 @@ __all__ = [
     "calculate_cost",
     "extract_json_object",
     "get_capability",
+    "get_provider_metadata",
     "load_pricing_table",
     "prompt_registry_snapshot",
     "supports_native_tool_use",

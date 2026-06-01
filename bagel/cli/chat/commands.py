@@ -85,6 +85,7 @@ def setup_default_commands(registry: SlashCommandRegistry, app_instance: Any = N
     # 4. View & Status commands
     registry.register("/diff", "Show current local git diff preview of workspace", lambda _: app_instance._display_workspace_diff() if app_instance else "No active application session connected.")
     registry.register("/status", "Show status overview of current repair session", lambda _: app_instance._display_session_status() if app_instance else "No active application session connected.")
+    registry.register("/experience", "Show unified Vibe/Agentic experience contract", lambda arg: app_instance._display_experience_contract(arg) if app_instance else "No workflow policy loaded.")
     
     # 5. BAGEL Causal structures
     registry.register("/beliefs", "Show current active FIG beliefs and lifecycle colors", lambda _: app_instance._display_active_beliefs() if app_instance else "No active beliefs recorded.")
@@ -112,6 +113,7 @@ def setup_default_commands(registry: SlashCommandRegistry, app_instance: Any = N
     # 9. Diagnostics & BTW
     registry.register("/doctor", "Perform system environment sanity-checks", lambda _: app_instance._run_doctor() if app_instance else "Sanity checks passed successfully.")
     registry.register("/config", "Show active user configurations", lambda _: app_instance._display_active_config() if app_instance else "Active configurations compiled.")
+    registry.register("/workflow", "Show workflow policy (usage: /workflow [experience|context|yaml])", lambda arg: app_instance._display_workflow_policy(arg) if app_instance else "No workflow policy loaded.")
     registry.register("/btw", "Ask a temporary sidebar question without affecting memory history (e.g. /btw <question>)", lambda arg: app_instance._ask_sidebar(arg) if app_instance else "Sidebar question completed.")
     
     # 10. Mode directives

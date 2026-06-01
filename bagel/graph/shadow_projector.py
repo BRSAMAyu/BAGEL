@@ -20,6 +20,8 @@ class ShadowBelief(StrictBaseModel):
     falsification_condition: str
     lifecycle_state: str
     responsibility: str
+    belief_type: str = ""
+    confidence_textual: str | None = None
 
 
 class ShadowAction(StrictBaseModel):
@@ -187,6 +189,8 @@ class ShadowGraphProjector:
             falsification_condition=str(payload.get("falsification_condition", "")),
             lifecycle_state=str(payload.get("lifecycle_state", "nominal")),
             responsibility=str(payload.get("responsibility", "explicit_driver")),
+            belief_type=str(payload.get("belief_type", "")),
+            confidence_textual=payload.get("confidence_textual"),
         )
 
     def _shadow_action(self, node_id: str, payload: dict[str, Any]) -> ShadowAction:

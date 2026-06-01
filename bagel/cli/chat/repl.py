@@ -26,6 +26,13 @@ from bagel.cli.display.widgets import (
     AttributionFlowRenderer,
     DiffViewRenderer,
 )
+from bagel.workflow import (
+    load_workflow_policy,
+    workflow_context_for_prompt,
+    workflow_experience_contract,
+    workflow_policy_to_yaml,
+)
+from bagel.runtime.status_view import RunStatusReducer
 
 
 def _discover_target_files(root: Path, limit: int = 8, prompt: str = "") -> list[str]:
@@ -92,6 +99,11 @@ class REPLChatApp:
             workspace_path=str(Path.cwd()),
         )
         self.session_store.save(self.session)
+        self.workflow_policy = load_workflow_policy(Path.cwd())
+        self._workflow_context = workflow_context_for_prompt(self.workflow_policy)
+        self._workflow_experience = workflow_experience_contract(self.workflow_policy)
+        self._status_reducer = RunStatusReducer()
+        self._active_status_run_id: str | None = None
 
         self.slash_registry = SlashCommandRegistry()
         setup_default_commands(self.slash_registry, self)
@@ -138,6 +150,7 @@ class REPLChatApp:
                     ("BAGEL-Coder Terminal Chat REPL  ", "bold orange3"),
                     (f"|  Model: {self.cfg.models.get('executor').model if (self.cfg.models.get('executor') and self.cfg.models.get('executor').model) else 'minimax'}  ", "cyan"),
                     (f"|  Mode: {self.perm_manager.mode.value.upper()}  ", "bold green"),
+                    (f"|  Surface: {self.workflow_policy.experience.surface_for_mode(self.workflow_policy.autonomy.default_mode)}  ", "magenta"),
                     ("\nType /help to see slash commands, or type prompt directly to run local repair.", "dim")
                 ),
                 border_style="orange3",
@@ -180,6 +193,40 @@ class REPLChatApp:
     def _run_prompt_task(self, prompt_text: str) -> None:
         self._is_session_busy = True
         try:
+            executor_model = "unknown"
+            mode_value = "build"
+            cfg = getattr(self, "cfg", None)
+            if cfg is not None and getattr(cfg, "models", None):
+                executor_cfg = cfg.models.get("executor")
+                if executor_cfg and executor_cfg.model:
+                    executor_model = executor_cfg.model
+            perm_manager = getattr(self, "perm_manager", None)
+            if perm_manager is not None and getattr(perm_manager, "mode", None) is not None:
+                mode_value = perm_manager.mode.value
+            self._active_status_run_id = f"session:{self.session.session_id}"
+            self._status_reducer = RunStatusReducer()
+            self._status_reducer.append(
+                {
+                    "event_type": "RunStarted",
+                    "payload": {
+                        "run_id": self._active_status_run_id,
+                        "task_id": "interactive-repair",
+                        "model": executor_model,
+                        "mode": mode_value,
+                    },
+                }
+            )
+            self._status_reducer.append(
+                {
+                    "event_type": "GoalUpdated",
+                    "payload": {
+                        "run_id": self._active_status_run_id,
+                        "goal": prompt_text,
+                        "phase": "running",
+                        "next_action": "plan_next_step",
+                    },
+                }
+            )
             self.session.messages.append(ChatMessageItem(role="user", content=prompt_text))
             self._messages.append({"role": "user", "content": prompt_text})
             self.session_store.save(self.session)
@@ -202,6 +249,8 @@ class REPLChatApp:
                 metadata={
                     "session_history": session_context,
                     "genesis_mpd": self._genesis_mpd or "",
+                    "workflow_policy": self.workflow_policy.to_runtime_metadata(),
+                    "workflow_context": self._workflow_context,
                 },
             )
 
@@ -220,8 +269,21 @@ class REPLChatApp:
             # Print success/failure outcomes
             if result.success:
                 self.console.print("\n[bold green]✓ Task successfully resolved by BAGEL-Coder![/bold green]")
+                self._status_reducer.append(
+                    {"event_type": "RunSucceeded", "payload": {"run_id": self._active_status_run_id, "reason": "task_succeeded"}}
+                )
             else:
                 self.console.print("\n[bold red]✗ Repair failed. Maximum iterations reached or budget exhausted.[/bold red]")
+                self._status_reducer.append(
+                    {
+                        "event_type": "RunFailed",
+                        "payload": {
+                            "run_id": self._active_status_run_id,
+                            "error_type": "RepairFailed",
+                            "error_msg": "runtime_reported_failure",
+                        },
+                    }
+                )
 
             # 4. Display live structures
             self.console.print("\n[bold yellow]📋 Active beliefs committed to FIG:[/bold yellow]")
@@ -236,6 +298,15 @@ class REPLChatApp:
 
             # Save session progress
             self.session.cost_usd += result.metrics.get("model_cost_usd", 0.0)
+            self._status_reducer.append(
+                {
+                    "event_type": "CostUpdated",
+                    "payload": {
+                        "run_id": self._active_status_run_id,
+                        "cost_used": self.session.cost_usd,
+                    },
+                }
+            )
             res_msg = f"Task completed. Success: {result.success}."
             self.session.messages.append(ChatMessageItem(role="assistant", content=res_msg))
             self._messages.append({"role": "assistant", "content": res_msg})
@@ -261,6 +332,12 @@ class REPLChatApp:
 
     def _stream_runtime_event(self, event_type: str, payload: dict[str, Any], actor: str | None = None) -> None:
         """Render step-level runtime progress while the synchronous task is running."""
+        run_id = self._active_status_run_id
+        if run_id:
+            mapped = self._map_runtime_event_to_status(event_type, payload, run_id)
+            if mapped is not None:
+                self._status_reducer.append(mapped)
+
         if event_type in {"IterationStarted", "BudgetExhausted", "AutomaticRollbackExecuted"}:
             self.console.print(f"[dim]{actor or 'runtime'}:{event_type} {payload}[/dim]")
         elif event_type == "ToolStepCompleted":
@@ -272,6 +349,66 @@ class REPLChatApp:
             self.console.print(f"[dim]{ok} tool {tool}: {summary}[/dim]")
         elif event_type in {"ActionRegenerated", "ActionProposed", "FeedbackReceived"}:
             self.console.print(f"[dim]{actor or 'runtime'}:{event_type}[/dim]")
+
+    def _map_runtime_event_to_status(self, event_type: str, payload: dict[str, Any], run_id: str) -> dict[str, Any] | None:
+        if event_type == "IterationStarted":
+            return {
+                "event_type": "GoalUpdated",
+                "payload": {
+                    "run_id": run_id,
+                    "phase": "iteration",
+                    "next_action": f"iteration_{payload.get('iteration', '?')}",
+                },
+            }
+        if event_type == "ToolStepCompleted":
+            return {
+                "event_type": "ToolFinished",
+                "payload": {
+                    "run_id": run_id,
+                    "tool_name": payload.get("tool", "tool"),
+                    "success": bool(payload.get("success", False)),
+                },
+            }
+        if event_type == "ActionProposed":
+            return {
+                "event_type": "ToolStarted",
+                "payload": {"run_id": run_id, "tool_name": "propose_action"},
+            }
+        if event_type == "ActionRegenerated":
+            return {
+                "event_type": "GoalUpdated",
+                "payload": {"run_id": run_id, "phase": "recovery", "next_action": "regenerate_action"},
+            }
+        if event_type == "FeedbackReceived":
+            result = str(payload.get("result", "")).strip().lower()
+            if result == "passed":
+                return {
+                    "event_type": "TestPassed",
+                    "payload": {"run_id": run_id, "command": "task_tests"},
+                }
+            return {
+                "event_type": "TestFailed",
+                "payload": {
+                    "run_id": run_id,
+                    "command": "task_tests",
+                    "failure_summary": str(payload.get("observed_summary", result or "failed")),
+                },
+            }
+        if event_type == "AutomaticRollbackExecuted":
+            return {
+                "event_type": "PatchRolledBack",
+                "payload": {"run_id": run_id, "reason": "automatic_safe_revision"},
+            }
+        if event_type == "BudgetExhausted":
+            return {
+                "event_type": "RunBlocked",
+                "payload": {
+                    "run_id": run_id,
+                    "reason": str(payload.get("reason", "budget_exhausted")),
+                    "blocked_on": "user_or_budget_adjustment",
+                },
+            }
+        return None
 
     # ------------------------------------------------------------------
     # Slash Command Handlers
@@ -351,36 +488,124 @@ class REPLChatApp:
         return ""
 
     def _display_session_status(self) -> str:
+        exp = self.workflow_policy.experience
+        mode = self.workflow_policy.autonomy.default_mode
+        status_contract = self._build_status_contract()
         lines = [
             f"[bold cyan]Session ID:[/bold cyan] {self.session.session_id}",
-            f"[bold cyan]Workspace:[/bold cyan] {self.session.workspace_path}",
-            f"[bold cyan]Accumulated cost (USD):[/bold cyan] ${self.session.cost_usd:.4f}",
+            f"[bold cyan]Workflow:[/bold cyan] {self.workflow_policy.name}",
+            f"[bold cyan]Mode/Surface:[/bold cyan] {mode} / {exp.surface_for_mode(mode)}",
             f"[bold cyan]Authorization Mode:[/bold cyan] {self.perm_manager.mode.value}",
         ]
-
-        # Append observability metrics if available
-        try:
-            from bagel.runtime.observability import get_metrics_collector
-            collector = get_metrics_collector()
-            report = collector.get_full_report()
-            if report["model_latency"]:
-                lines.append("[bold cyan]Model Latency:[/bold cyan]")
-                for model, stats in report["model_latency"].items():
-                    lines.append(f"  {model}: p50={stats['p50_ms']}ms, p95={stats['p95_ms']}ms ({stats['count']} calls)")
-            if report["tools"]["total_calls"]:
-                tools = report["tools"]
-                lines.append(f"[bold cyan]Tool Calls:[/bold cyan] {tools['total_calls']} total")
-            if report["recovery"]["total_attempts"]:
-                rec = report["recovery"]
-                lines.append(f"[bold cyan]Recovery:[/bold cyan] {rec['success_rate']:.0%} success ({rec['successes']}/{rec['total_attempts']})")
-            if report["safety"]["actions_prevented"]:
-                lines.append(f"[bold cyan]Actions Prevented:[/bold cyan] {report['safety']['actions_prevented']}")
-            lines.append(f"[bold cyan]Uptime:[/bold cyan] {report['uptime_seconds']:.0f}s")
-        except Exception:
-            pass
-
+        for key in exp.always_show:
+            value = status_contract.get(key)
+            if value is None:
+                continue
+            label = key.replace("_", " ").title()
+            lines.append(f"[bold cyan]{label}:[/bold cyan] {value}")
+        lines.append(
+            f"[bold cyan]Display Policy:[/bold cyan] noise={exp.noise_budget}; "
+            f"debate={exp.debate_mode}; raw_logs_collapsed={exp.raw_log_collapse}"
+        )
         self.console.print(Panel("\n".join(lines), title="Session Overview", border_style="cyan"))
         return ""
+
+    def _build_status_contract(self) -> dict[str, str]:
+        reducer = getattr(self, "_status_reducer", None)
+        run_id = getattr(self, "_active_status_run_id", None)
+        if reducer is not None:
+            try:
+                view = reducer.reduce(run_id=run_id)
+                return {
+                    "current_goal": view.goal or self._current_goal(),
+                    "current_phase": view.phase or self._current_phase(),
+                    "next_action": view.next_action or self._next_action(),
+                    "risk_level": view.risk_level or self._risk_level(),
+                    "verification_state": view.verification_state or self._verification_state(),
+                    "cost_budget": (
+                        f"${view.cost_used:.4f} / ${view.cost_budget:.4f}"
+                        if view.cost_budget is not None
+                        else f"${view.cost_used:.4f} spent"
+                    ),
+                    "rollback_state": view.rollback_state or self._rollback_state(),
+                }
+            except Exception:
+                pass
+        return {
+            "current_goal": self._current_goal(),
+            "current_phase": self._current_phase(),
+            "next_action": self._next_action(),
+            "risk_level": self._risk_level(),
+            "verification_state": self._verification_state(),
+            "cost_budget": f"${self.session.cost_usd:.4f} spent",
+            "rollback_state": self._rollback_state(),
+        }
+
+    def _current_goal(self) -> str:
+        for message in reversed(self.session.messages):
+            if message.role != "user":
+                continue
+            content = message.content.strip().replace("\n", " ")
+            if not content:
+                continue
+            return content if len(content) <= 120 else f"{content[:117]}..."
+        return "Awaiting first goal"
+
+    def _current_phase(self) -> str:
+        if self._is_session_busy:
+            return "executing_task"
+        if self._genesis_mpd:
+            for line in self._genesis_mpd.splitlines():
+                if "Current Phase" in line and ":" in line:
+                    phase = line.split(":", 1)[1].strip()
+                    if phase:
+                        return f"genesis/{phase}"
+        return f"interactive/{self.perm_manager.mode.value}"
+
+    def _next_action(self) -> str:
+        if self._is_session_busy:
+            return "Continue current execution"
+        if self.session.messages and self.session.messages[-1].role == "user":
+            return "Execute latest user request"
+        return "Await next user request"
+
+    def _risk_level(self) -> str:
+        default_risk = {
+            "vibe": "low",
+            "agentic": "medium",
+            "yolo_safe": "high",
+        }[self.workflow_policy.autonomy.default_mode]
+        if self.perm_manager.mode.value == "bypass":
+            return "high (bypass mode)"
+        if self.perm_manager.mode.value == "auto" and default_risk == "low":
+            return "medium"
+        return default_risk
+
+    def _verification_state(self) -> str:
+        if self._is_session_busy:
+            return "running"
+        for message in reversed(self.session.messages):
+            if message.role != "assistant":
+                continue
+            if "Success: True" in message.content:
+                return "last_run_passed"
+            if "Success: False" in message.content:
+                return "last_run_failed"
+        return "pending"
+
+    def _rollback_state(self) -> str:
+        workspace = getattr(self.runtime, "latest_workspace", None)
+        if not workspace:
+            return "no_workspace_snapshot"
+        res = subprocess.run(
+            ["git", "diff", "--quiet"],
+            cwd=workspace.root,
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            return "clean"
+        return "undo_ready"
 
     def _display_active_beliefs(self) -> str:
         fig = getattr(self.runtime, "latest_fig", None)
@@ -572,6 +797,30 @@ class REPLChatApp:
         import yaml
         merged = self.cfg_sub.load_merged_dict()
         return yaml.safe_dump(merged, sort_keys=True)
+
+    def _display_workflow_policy(self, view: str = "") -> str:
+        target = (view or "experience").strip().lower()
+        if target in {"experience", "contract"}:
+            self._workflow_experience = workflow_experience_contract(self.workflow_policy)
+            return self._workflow_experience
+        if target in {"context", "prompt"}:
+            self._workflow_context = workflow_context_for_prompt(self.workflow_policy)
+            return self._workflow_context
+        if target == "yaml":
+            return workflow_policy_to_yaml(self.workflow_policy)
+        return "Usage: /workflow [experience|context|yaml]"
+
+    def _display_experience_contract(self, view: str = "") -> str:
+        target = (view or "experience").strip().lower()
+        if target in {"experience", "contract", "summary"}:
+            self._workflow_experience = workflow_experience_contract(self.workflow_policy)
+            return self._workflow_experience
+        if target in {"context", "prompt"}:
+            self._workflow_context = workflow_context_for_prompt(self.workflow_policy)
+            return self._workflow_context
+        if target == "yaml":
+            return workflow_policy_to_yaml(self.workflow_policy)
+        return "Usage: /experience [summary|context|yaml]"
 
     def _ask_sidebar(self, question: str) -> str:
         if not question:

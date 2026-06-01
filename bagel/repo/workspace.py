@@ -30,6 +30,11 @@ class WorkspaceManager:
         self.runs_dir = runs_dir.resolve()
 
     def prepare(self, repo_path: Path, run_id: str, base_commit: str | None = None) -> Workspace:
+        try:
+            self.garbage_collect()
+        except Exception:
+            pass
+
         run_dir = self.runs_dir / run_id
         root = run_dir / "workspace"
         snapshots_dir = run_dir / "workspace_snapshots"
@@ -504,6 +509,12 @@ class WorkspaceManager:
 
     def export_patch(self, workspace: Path, path: Path, base_ref: str = "HEAD") -> str:
         diff = self.final_diff(workspace, base_ref=base_ref)
+        try:
+            from bagel.sandbox.patch_utils import _filter_source_file_diffs
+
+            diff = _filter_source_file_diffs(diff)
+        except Exception:
+            pass
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(diff, encoding="utf-8")
         return diff
@@ -514,7 +525,7 @@ class WorkspaceManager:
         required = (
             "\n__pycache__/\n.pytest_cache/\n.pytest_cache_isolated/\n"
             ".pycache_isolated/\n.cache_isolated/\n.pip_cache_isolated/\n"
-            ".sandbox_containment/\nruns/\nshadow_worktrees/\n*.pyc\n"
+            ".sandbox_containment/\n.sandbox_profiles/\nruns/\nshadow_worktrees/\n*.pyc\n"
         )
         if "__pycache__/" not in existing:
             gitignore.write_text(existing.rstrip() + required, encoding="utf-8")
@@ -522,3 +533,51 @@ class WorkspaceManager:
             self._run_git(workspace, ["init"])
             self._run_git(workspace, ["config", "user.email", "bagel@example.local"])
             self._run_git(workspace, ["config", "user.name", "BAGEL Runtime"])
+
+    def garbage_collect(self, max_age_seconds: int = 3600) -> None:
+        """Scan runs_dir and clean up abandoned/completed run workspaces and shadow worktrees.
+
+        This avoids disk exhaustion from interrupted or completed runs while
+        remaining safe for concurrent runs.
+        """
+        import time
+        now = time.time()
+        
+        if not self.runs_dir.exists():
+            return
+            
+        for run_dir in self.runs_dir.iterdir():
+            if not run_dir.is_dir():
+                continue
+                
+            # If it has workspace or shadow_worktrees, it's a sandbox run directory
+            has_workspace = (run_dir / "workspace").exists()
+            has_shadow = (run_dir / "shadow_worktrees").exists()
+            if not (has_workspace or has_shadow):
+                continue
+                
+            # If the run has finished, we can clean up its workspaces
+            finished_indicators = ["metrics.json", "final.patch", "error.txt", "external_cli_logs"]
+            has_finished = any((run_dir / ind).exists() for ind in finished_indicators)
+            
+            # Or if the directory is older than max_age_seconds
+            is_old = False
+            try:
+                mtime = run_dir.stat().st_mtime
+                if now - mtime > max_age_seconds:
+                    is_old = True
+            except OSError:
+                pass
+                
+            if has_finished or is_old:
+                # Safe to clean up workspace and shadow_worktrees
+                for sub in ["workspace", "shadow_worktrees"]:
+                    target = run_dir / sub
+                    if target.exists():
+                        try:
+                            if target.is_dir():
+                                shutil.rmtree(target)
+                            else:
+                                target.unlink()
+                        except Exception:
+                            pass

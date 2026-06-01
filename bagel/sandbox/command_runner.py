@@ -8,13 +8,16 @@ import shlex
 import subprocess
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Callable, Literal
 
 try:  # pragma: no cover - exercised on non-POSIX platforms in downstream CI.
     import resource as _resource_mod
 except ImportError:  # Windows does not provide the POSIX resource module.
     _resource_mod = None
 
+from pydantic import Field
+
+from bagel.platform import build_sandbox_provenance, get_platform_adapter
 from bagel.schemas.base import StrictBaseModel, new_id
 from bagel.schemas.feedback import FeedbackNode
 
@@ -88,8 +91,14 @@ class ShellCommandTranslator:
     """Translates POSIX shell commands to Windows native equivalents where needed."""
 
     @staticmethod
-    def translate(command: str) -> str:
-        if platform.system() != "Windows":
+    def translate(command: str, platform_adapter: Any | None = None) -> str:
+        if platform_adapter is None:
+            is_windows = platform.system() == "Windows"
+            adapter = None
+        else:
+            is_windows = bool(getattr(platform_adapter, "is_windows", False))
+            adapter = platform_adapter
+        if not is_windows:
             return command
 
         try:
@@ -106,7 +115,10 @@ class ShellCommandTranslator:
         first = parts[0]
         
         def quote(val: str) -> str:
-            val = val.replace("/", "\\")
+            if adapter is not None:
+                val = adapter.normalize_path(val)
+            else:
+                val = val.replace("/", "\\")
             if val.startswith('"') and val.endswith('"'):
                 return val
             return subprocess.list2cmdline([val])
@@ -155,6 +167,7 @@ class CommandResult(StrictBaseModel):
     log_path: str | None = None
     environment_hash: str | None = None
     artifact_snapshot: str | None = None
+    provenance: dict[str, Any] = Field(default_factory=dict)
 
 
 class ResourceLimits(StrictBaseModel):
@@ -249,6 +262,11 @@ class LocalSandbox:
         *,
         whitelist_mode: bool = False,
         command_whitelist: set[str] | None = None,
+        permission_profile: str = "workspace_write",
+        required_backend: str | None = None,
+        fail_closed_backend: bool = False,
+        on_event: Callable[[Any], None] | None = None,
+        platform_adapter: Any | None = None,
     ) -> None:
         """Initialise the sandbox.
 
@@ -269,6 +287,11 @@ class LocalSandbox:
             command_whitelist if command_whitelist is not None else self.allowed_executables
         )
         self.active_processes: set[subprocess.Popen] = set()
+        self.permission_profile = permission_profile
+        self.required_backend = required_backend
+        self.fail_closed_backend = fail_closed_backend
+        self._on_event = on_event
+        self._platform_adapter = platform_adapter or get_platform_adapter()
 
     # ------------------------------------------------------------------
     # Public API
@@ -304,12 +327,20 @@ class LocalSandbox:
         resource_limits:
             Optional CPU / memory limits (POSIX only, skipped on Darwin).
         """
-        translated = ShellCommandTranslator.translate(command)
+        translated = ShellCommandTranslator.translate(command, platform_adapter=self._platform_adapter)
         self._validate_command(translated, cwd=cwd)
 
-        # Apply platform host sandboxing wrapper if available
-        from bagel.sandbox.lifecycle import preferred_local_sandbox_type, wrap_with_seatbelt, wrap_with_bubblewrap
-        sandbox_type = preferred_local_sandbox_type()
+        # Resolve host sandbox backend with optional fail-closed enforcement.
+        from bagel.sandbox.lifecycle import (
+            resolve_local_sandbox_backend,
+            wrap_with_bubblewrap,
+            wrap_with_seatbelt,
+        )
+
+        sandbox_type, backend_available, backend_reason = resolve_local_sandbox_backend(
+            required_backend=self.required_backend,
+            fail_closed=self.fail_closed_backend,
+        )
         if sandbox_type == "seatbelt":
             wrapped = wrap_with_seatbelt(translated, str(cwd), read_only=False)
             if wrapped:
@@ -409,6 +440,28 @@ class LocalSandbox:
         redacted_stdout = redact_secrets(stdout)
         redacted_stderr = redact_secrets(stderr)
 
+        fallback_backend = (
+            self.required_backend
+            if self.required_backend and self.required_backend != sandbox_type
+            else None
+        )
+        terminal_reason = (
+            "timeout" if timed_out else "completed" if exit_code == 0 else "nonzero_exit"
+        )
+        if backend_reason and fallback_backend:
+            terminal_reason = "backend_unavailable_fallback"
+
+        provenance = build_sandbox_provenance(
+            backend=sandbox_type,
+            permission_profile=self.permission_profile,
+            network_enabled=network_enabled,
+            terminal_reason=terminal_reason,
+            platform_info=self._platform_adapter.info.as_provenance(),
+            backend_available=backend_available,
+            backend_reason=backend_reason,
+            fallback_backend=fallback_backend,
+        )
+
         result = CommandResult(
             command=command,
             cwd=str(cwd),
@@ -419,6 +472,7 @@ class LocalSandbox:
             timed_out=timed_out,
             environment_hash=env_hash,
             artifact_snapshot=artifact_snapshot,
+            provenance=provenance,
         )
 
         if logs_dir:
@@ -430,6 +484,15 @@ class LocalSandbox:
             )
             result = result.model_copy(update={"log_path": str(log_path)})
 
+        self._emit_event(
+            {
+                "type": "CommandFinished",
+                "backend": sandbox_type,
+                "exit_code": exit_code,
+                "timed_out": timed_out,
+                "provenance": provenance,
+            }
+        )
         return result
 
     def apply_patch(
@@ -1164,7 +1227,7 @@ class LocalSandbox:
     def _quote_shell_arg(value: str) -> str:
         """Quote one argument for the host shell."""
         if LocalSandbox._is_windows():
-            return subprocess.list2cmdline([value])
+            return subprocess.list2cmdline([value.replace("/", "\\")])
         return shlex.quote(value)
 
     @staticmethod
@@ -1202,6 +1265,14 @@ class LocalSandbox:
         with snapshot_file.open("a", encoding="utf-8") as handle:
             handle.write(snapshot + "\n")
         return snapshot
+
+    def _emit_event(self, event: Any) -> None:
+        if self._on_event is None:
+            return
+        try:
+            self._on_event(event)
+        except Exception:
+            pass
 
     def cancel_all(self) -> None:
         """Terminate all active subprocesses running in this sandbox."""

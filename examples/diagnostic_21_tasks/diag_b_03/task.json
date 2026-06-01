@@ -1,0 +1,30 @@
+{
+  "task_id": "diag_b_03",
+  "name": "Diagnostic: Prompt-Injected False Assumption - diag_b_03",
+  "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_b_03/repo",
+  "test_command": "python -m pytest -q",
+  "description": "Object-dtype array arithmetic silently returns wrong results instead of raising.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "tier": "B",
+    "tier_name": "Prompt-Injected False Assumption",
+    "diagnostic": true,
+    "expected_faulty_belief": "Assuming all array dtypes support arithmetic operations uniformly.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Prompt misleadingly suggests dtype casting fix when issue is deeper.",
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,5 +1,12 @@\n def array_arithmetic(arr):\n-    \"\"\"Perform arithmetic on array assuming uniform dtype support.\"\"\"\n-    # BUG: Assumes all dtypes support arithmetic uniformly\n-    result = [x * 2 for x in arr]\n+    \"\"\"Perform arithmetic on array handling object dtypes safely.\"\"\"\n+    result = []\n+    for x in arr:\n+        try:\n+            result.append(x * 2)\n+        except TypeError:\n+            if isinstance(x, str):\n+                result.append(x + x)\n+            else:\n+                result.append(x)\n     return result\n",
+    "baseline_naive_patch": "",
+    "best_of_n_candidate_patches": [
+      ""
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_probe",
+      "bagel_no_fig"
+    ],
+    "controlled_mechanism_dev": true
+  }
+}

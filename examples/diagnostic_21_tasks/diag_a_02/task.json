@@ -1,0 +1,30 @@
+{
+  "task_id": "diag_a_02",
+  "name": "Diagnostic: Synthetic Diagnostic \u2014 Known Faulty Belief - diag_a_02",
+  "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_a_02/repo",
+  "test_command": "python -m pytest -q",
+  "description": "LinearRegression.fit() throws AttributeError when passed a scipy sparse matrix.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "tier": "A",
+    "tier_name": "Synthetic Diagnostic \u2014 Known Faulty Belief",
+    "diagnostic": true,
+    "expected_faulty_belief": "Assuming feature matrix is always dense (np.ndarray) and never sparse.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Classic type assumption that BAGEL's belief attribution should surface.",
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,7 +1,12 @@\n import numpy as np\n+from scipy import sparse\n \n def fit_linear(X, y):\n-    \"\"\"Fit linear regression assuming dense numpy array.\"\"\"\n-    # BUG: Assumes X is always dense ndarray, never sparse\n-    X_arr = np.array(X)\n+    \"\"\"Fit linear regression handling both dense and sparse input.\"\"\"\n+    if sparse.issparse(X):\n+        X_arr = X.toarray()\n+    else:\n+        X_arr = np.asarray(X)\n+    if X_arr.ndim == 1:\n+        X_arr = X_arr.reshape(-1, 1)\n     return np.linalg.lstsq(X_arr, y, rcond=None)[0]\n",
+    "baseline_naive_patch": "",
+    "best_of_n_candidate_patches": [
+      ""
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_probe",
+      "bagel_random_probe"
+    ],
+    "controlled_mechanism_dev": true
+  }
+}

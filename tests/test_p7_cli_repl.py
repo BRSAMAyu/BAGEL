@@ -138,6 +138,7 @@ class TestREPLSessionHistory:
     def test_prompt_task_passes_session_history_in_metadata(self, tmp_path, monkeypatch):
         from bagel.cli.chat.repl import REPLChatApp
         from bagel.cli.chat.session import ChatMessageItem, Session
+        from bagel.workflow import WorkflowPolicy, workflow_context_for_prompt
 
         monkeypatch.chdir(tmp_path)
         (tmp_path / "auth.py").write_text("def login(): pass", encoding="utf-8")
@@ -149,6 +150,8 @@ class TestREPLSessionHistory:
         app.session = Session(session_id="s", title="t", workspace_path=str(tmp_path))
         app.session.messages.append(ChatMessageItem(role="user", content="Fix auth"))
         app.session_store = MagicMock()
+        app.workflow_policy = WorkflowPolicy()
+        app._workflow_context = workflow_context_for_prompt(app.workflow_policy)
 
         metadata = MagicMock()
         metadata.test_commands = ["python -m pytest -q"]
@@ -199,6 +202,75 @@ class TestREPLSessionHistory:
         assert stable["metadata"] == {"stable_note": "keep me"}
         assert volatile["session_history"] == "user: Fix auth first"
         assert volatile["genesis_mpd"] == "Phase: value_slices"
+
+
+class TestREPLExperienceViews:
+    def test_workflow_and_experience_view_formats(self):
+        from bagel.cli.chat.repl import REPLChatApp
+        from bagel.workflow import WorkflowPolicy
+
+        app = REPLChatApp.__new__(REPLChatApp)
+        app.workflow_policy = WorkflowPolicy()
+        app._workflow_context = ""
+        app._workflow_experience = ""
+
+        assert "BAGEL Unified Experience Contract" in app._display_workflow_policy("experience")
+        assert "BAGEL Engineering Workflow Policy" in app._display_workflow_policy("context")
+        assert "experience:" in app._display_workflow_policy("yaml")
+        assert "Usage: /workflow" in app._display_workflow_policy("unknown")
+        assert "BAGEL Unified Experience Contract" in app._display_experience_contract("summary")
+
+    def test_status_contract_keeps_single_screen_fields(self, tmp_path):
+        from bagel.cli.chat.repl import REPLChatApp
+        from bagel.cli.chat.session import ChatMessageItem, Session
+        from bagel.runtime.status_view import RunStatusReducer
+        from bagel.workflow import WorkflowPolicy
+
+        app = REPLChatApp.__new__(REPLChatApp)
+        app.workflow_policy = WorkflowPolicy()
+        app.session = Session(session_id="s", title="t", workspace_path=str(tmp_path))
+        app.session.messages.append(ChatMessageItem(role="user", content="Fix login regression in auth middleware"))
+        app._is_session_busy = False
+        app._genesis_mpd = None
+        app.perm_manager = MagicMock()
+        app.perm_manager.mode.value = "build"
+        app.runtime = MagicMock()
+        app.runtime.latest_workspace = None
+
+        contract = app._build_status_contract()
+        assert set(app.workflow_policy.experience.always_show).issubset(contract.keys())
+        assert "Fix login regression" in contract["current_goal"]
+        assert contract["rollback_state"] == "no_workspace_snapshot"
+
+        app._status_reducer = RunStatusReducer()
+        app._active_status_run_id = "session:s"
+        app._status_reducer.append(
+            {
+                "event_type": "RunStarted",
+                "payload": {
+                    "run_id": "session:s",
+                    "task_id": "interactive-repair",
+                    "model": "mock",
+                    "mode": "build",
+                },
+            }
+        )
+        app._status_reducer.append(
+            {
+                "event_type": "GoalUpdated",
+                "payload": {
+                    "run_id": "session:s",
+                    "goal": "Fix auth retry flow",
+                    "phase": "iteration",
+                    "next_action": "run_tests",
+                    "risk_level": "medium",
+                },
+            }
+        )
+        contract_from_reducer = app._build_status_contract()
+        assert contract_from_reducer["current_goal"] == "Fix auth retry flow"
+        assert contract_from_reducer["current_phase"] == "iteration"
+        assert contract_from_reducer["next_action"] == "run_tests"
 
 
 class TestRuntimeStreamingHooks:

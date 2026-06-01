@@ -1,0 +1,29 @@
+{
+  "task_id": "diag_c_03",
+  "name": "Diagnostic: Replay Replacement \u2014 Trace Substitution - diag_c_03",
+  "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_c_03/repo",
+  "test_command": "python -m pytest -q",
+  "description": "Subdomain cookies leak to parent domain due to lenient matching.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "tier": "C",
+    "tier_name": "Replay Replacement \u2014 Trace Substitution",
+    "diagnostic": true,
+    "expected_faulty_belief": "Assuming cookie domain matching follows RFC 6265 strict rules.",
+    "expected_bagel_advantage": "medium",
+    "rationale": "Replay trace shows surface-level fix; BAGEL should trace to domain matching logic.",
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,4 +1,9 @@\n def match_cookie_domain(cookie_domain, request_host):\n-    \"\"\"Check if cookie matches domain, using lenient matching.\"\"\"\n-    # BUG: Lenient matching lets subdomain cookies leak to parent\n-    return request_host.endswith(cookie_domain) or cookie_domain.endswith(request_host)\n+    \"\"\"Check if cookie matches domain following RFC 6265 strict rules.\"\"\"\n+    cookie_domain = cookie_domain.lstrip(\".\").lower()\n+    request_host = request_host.lower()\n+    if cookie_domain == request_host:\n+        return True\n+    if request_host.endswith(\".\" + cookie_domain):\n+        return True\n+    return False\n",
+    "baseline_naive_patch": "",
+    "best_of_n_candidate_patches": [
+      ""
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_omitted_belief"
+    ],
+    "controlled_mechanism_dev": true
+  }
+}

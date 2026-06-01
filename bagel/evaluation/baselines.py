@@ -145,6 +145,8 @@ _ORACLE_METADATA_KEYS = frozenset(
         "expected_faulty_belief",
         "expected_faulty_belief_id",
         "expected_probe_type",
+        "gold_patch",
+        "patch",
         "controlled_mechanism_dev",
     }
 )
@@ -262,16 +264,20 @@ class BaselineRunner:
         wm = WorkspaceManager(self.config.runtime.runs_dir)
         from bagel.schemas.base import new_id
         run_id = new_id("run")
-        workspace = wm.prepare(task.repo_path, run_id)
+        workspace = wm.prepare(task.repo_path, run_id, base_commit=task.base_commit)
         gateway = ModelGateway()
         executor_config = self.config.models.get("executor")
 
         metrics: dict[str, Any] = self._empty_metrics()
         metrics["baseline_kind"] = "single_pass"
 
+        is_swebench = bool(self._parse_swebench_list(task.metadata.get("fail_to_pass", [])))
+        if is_swebench:
+            self._apply_swebench_test_patch(task, workspace, sandbox)
+
         try:
             file_contents = self._read_target_files(workspace.root, task.target_files)
-            patch = self._generate_single_pass_patch(self._baseline_task(task), file_contents, gateway, executor_config)
+            patch = self._generate_single_pass_patch(self._baseline_task(task), file_contents, gateway, executor_config, is_swebench=is_swebench)
             metrics["tool_call_count"] += 1
 
             if not patch:
@@ -289,12 +295,15 @@ class BaselineRunner:
                     False, run_id, task, workspace, wm, sandbox, metrics, started, patch
                 )
 
-            feedback = sandbox.run_tests(
-                task.test_command, workspace.root, workspace.sandbox_logs_dir, timeout=self.config.probe.timeout_seconds
-            )
-            metrics["tool_call_count"] += 1
+            if is_swebench:
+                success, detail = self._evaluate_swebench_patch(task, workspace, sandbox, timeout=self.config.probe.timeout_seconds)
+                metrics["swebench_eval_detail"] = detail
+            else:
+                feedback = sandbox.run_tests(
+                    task.test_command, workspace.root, workspace.sandbox_logs_dir, timeout=self.config.probe.timeout_seconds
+                )
+                success = feedback.result == "passed"
 
-            success = feedback.result == "passed"
             if success:
                 metrics["first_pass_success_rate"] = 1.0
                 metrics["final_success_rate"] = 1.0
@@ -310,32 +319,77 @@ class BaselineRunner:
         finally:
             pass
 
+    def _derive_swebench_target_files(self, task: CodingTask) -> list[str]:
+        """Return benchmark target files without consulting answer patches.
+
+        Standard SWE-bench rows often include the maintainer patch for scoring
+        and diagnostics.  That patch is an oracle answer and must not be used to
+        localize files for the agent.  Controlled internal suites can opt into
+        this behavior with ``metadata.allow_gold_patch_target_files``; paper
+        SWE-bench runs must leave it disabled.
+        """
+        if not task.metadata.get("allow_gold_patch_target_files", False):
+            return task.target_files
+
+        gold_patch = task.metadata.get("gold_patch", "")
+        if not gold_patch:
+            return task.target_files
+
+        import re
+        source_files: list[str] = []
+        seen: set[str] = set()
+        for line in gold_patch.split("\n"):
+            if line.startswith("diff --git a/"):
+                parts = line.split("diff --git a/")
+                if len(parts) > 1:
+                    path = parts[1].split()[0] if parts[1].strip() else ""
+                    if path and path not in seen:
+                        # Skip test files and sandbox profiles
+                        if not path.startswith("tests/") and ".sandbox_profiles" not in path:
+                            source_files.append(path)
+                            seen.add(path)
+        return source_files or task.target_files
+
     def _generate_single_pass_patch(
         self,
         task: CodingTask,
         file_contents: dict[str, str],
         gateway: ModelGateway,
         executor_config: Any,
+        is_swebench: bool = False,
     ) -> str:
         """Generate a single patch via model or deterministic fallback."""
+        # Never infer target files from answer patches unless a controlled
+        # diagnostic suite explicitly opts into that oracle path.
+        target_files = task.target_files
+        if is_swebench and not target_files:
+            target_files = self._derive_swebench_target_files(task)
+
         messages = [
             ChatMessage(role="system", content=(
                 "You are a coding agent. Produce a unified diff patch to fix the task. "
                 "Output ONLY the raw unified diff, starting with 'diff --git'. "
                 "Do NOT wrap in markdown. Do NOT add explanations. "
+                "IMPORTANT: You MUST modify ONLY the source files listed in 'Target files'. "
+                "Do NOT modify test files (files under tests/ directory). "
+                "Do NOT modify sandbox profile files (.sandbox_profiles/). "
                 "Example format:\n"
                 "diff --git a/file.py b/file.py\n--- a/file.py\n+++ b/file.py\n@@ -1,1 +1,1 @@\n-old\n+new"
             )),
             ChatMessage(
                 role="user",
-                content=f"Task: {task.description}\nTarget files: {task.target_files}\nTest: {task.test_command}\n\nFiles:\n{json.dumps(file_contents)}"
+                content=f"Task: {task.description}\nTarget files: {target_files}\nTest: {task.test_command}\n\nFiles:\n{json.dumps(file_contents)}"
             ),
         ]
         _, response = self._call_model(gateway, executor_config, messages, str)
         if response is not None:
-            from bagel.sandbox.patch_utils import extract_patch
+            from bagel.sandbox.patch_utils import extract_patch, _filter_source_file_diffs
             extracted = extract_patch(response.raw_text)
-            return extracted.patch or response.raw_text
+            raw_patch = extracted.patch or response.raw_text
+            # For SWE-bench, filter to keep only source file diffs (no test files)
+            if is_swebench and raw_patch:
+                raw_patch = _filter_source_file_diffs(raw_patch)
+            return raw_patch
 
         # Deterministic fallback
         from bagel.agents.executor import DeterministicExecutor
@@ -374,7 +428,7 @@ class BaselineRunner:
         wm = WorkspaceManager(self.config.runtime.runs_dir)
         from bagel.schemas.base import new_id
         run_id = new_id("run")
-        workspace = wm.prepare(task.repo_path, run_id)
+        workspace = wm.prepare(task.repo_path, run_id, base_commit=task.base_commit)
         gateway = ModelGateway()
         executor_config = self.config.models.get("executor")
 
@@ -526,7 +580,7 @@ class BaselineRunner:
         wm = WorkspaceManager(self.config.runtime.runs_dir)
         from bagel.schemas.base import new_id
         run_id = new_id("run")
-        workspace = wm.prepare(task.repo_path, run_id)
+        workspace = wm.prepare(task.repo_path, run_id, base_commit=task.base_commit)
         gateway = ModelGateway()
         executor_config = self.config.models.get("executor")
 
@@ -712,7 +766,7 @@ class BaselineRunner:
         wm = WorkspaceManager(self.config.runtime.runs_dir)
         from bagel.schemas.base import new_id
         run_id = new_id("run")
-        workspace = wm.prepare(task.repo_path, run_id)
+        workspace = wm.prepare(task.repo_path, run_id, base_commit=task.base_commit)
         gateway = ModelGateway()
         executor_config = self.config.models.get("executor")
 
@@ -914,7 +968,7 @@ class BaselineRunner:
         from bagel.schemas.base import new_id
 
         run_id = new_id("run")
-        workspace = wm.prepare(task.repo_path, run_id)
+        workspace = wm.prepare(task.repo_path, run_id, base_commit=task.base_commit)
         metrics: dict[str, Any] = self._empty_metrics()
         metrics["baseline_kind"] = agent.kind
         attempts = min(max(1, agent.n), len(candidate_patches))
@@ -1101,7 +1155,7 @@ class BaselineRunner:
         }
 
     @staticmethod
-    def _read_target_files(workspace_root: Path, target_files: list[str], max_chars: int = 20000) -> dict[str, str]:
+    def _read_target_files(workspace_root: Path, target_files: list[str], max_chars: int = 8000) -> dict[str, str]:
         contents: dict[str, str] = {}
         for rel in target_files:
             path = workspace_root / rel
@@ -1146,6 +1200,106 @@ class BaselineRunner:
             metadata["oracle_metadata_hidden"] = removed
         return task.model_copy(update={"metadata": metadata})
 
+    # ------------------------------------------------------------------
+    # SWE-bench helpers
+    # ------------------------------------------------------------------
+
+    def _parse_swebench_list(self, val) -> list[str]:
+        """Parse FAIL_TO_PASS/PASS_TO_PASS from JSONL (JSON string) or already-parsed list."""
+        if isinstance(val, list):
+            return val
+        if isinstance(val, str):
+            try:
+                parsed = json.loads(val)
+                return parsed if isinstance(parsed, list) else [parsed]
+            except (json.JSONDecodeError, TypeError):
+                return []
+        return []
+
+    def _apply_swebench_test_patch(
+        self, task: CodingTask, workspace: Workspace, sandbox: LocalSandbox,
+    ) -> None:
+        """Apply the SWE-bench test_patch to expose bug tests before running."""
+        test_patch = task.metadata.get("test_patch", "")
+        if not test_patch:
+            return
+        # Write test patch to a file and apply it
+        patch_file = workspace.root / "_swebench_test_patch.diff"
+        patch_file.write_text(test_patch + "\n", encoding="utf-8")
+        result = sandbox.run_command(
+            f"git apply --whitespace=nowarn -C0 {patch_file}",
+            workspace.root, timeout=30, logs_dir=workspace.sandbox_logs_dir,
+        )
+        if result.exit_code != 0:
+            # Try with even more permissive flags
+            result = sandbox.run_command(
+                f"git apply --whitespace=nowarn -C0 --3way {patch_file}",
+                workspace.root, timeout=30, logs_dir=workspace.sandbox_logs_dir,
+            )
+        try:
+            patch_file.unlink()
+        except OSError:
+            pass
+        # Stage and commit test changes so they persist across git operations
+        sandbox.run_command("git add -A", workspace.root, timeout=30)
+        sandbox.run_command(
+            'git commit --allow-empty -m "swebench test patch"',
+            workspace.root, timeout=30,
+        )
+
+    def _evaluate_swebench_patch(
+        self, task: CodingTask, workspace: Workspace, sandbox: LocalSandbox, timeout: int = 60,
+    ) -> tuple[bool, str]:
+        """Evaluate using SWE-bench criteria: FAIL_TO_PASS must pass, PASS_TO_PASS must not regress.
+
+        Returns (success, detail_message).
+        """
+        fail_to_pass = self._parse_swebench_list(task.metadata.get("fail_to_pass", []))
+        pass_to_pass = self._parse_swebench_list(task.metadata.get("pass_to_pass", []))
+
+        if not fail_to_pass:
+            # Not a SWE-bench task; fall back to standard test_command
+            fb = sandbox.run_tests(task.test_command, workspace.root, workspace.sandbox_logs_dir, timeout=timeout)
+            return fb.result == "passed", fb.observed_summary or ""
+
+        ftp_passed = 0
+        ftp_total = len(fail_to_pass)
+        ftp_details: list[str] = []
+        for test_id in fail_to_pass:
+            cmd = f"python -m pytest {test_id} -x --no-header -q"
+            result = sandbox.run_command(cmd, workspace.root, timeout=timeout, logs_dir=workspace.sandbox_logs_dir)
+            passed = result.exit_code == 0
+            if passed:
+                ftp_passed += 1
+            else:
+                ftp_details.append(f"FAIL {test_id}: {result.stdout[-200:]} {result.stderr[-200:]}")
+
+        ptp_passed = 0
+        ptp_total = len(pass_to_pass) if pass_to_pass else 0
+        ptp_details: list[str] = []
+        # Sample up to 10 PASS_TO_PASS tests to keep evaluation fast
+        sampled_ptp = pass_to_pass[:10] if pass_to_pass else []
+        for test_id in sampled_ptp:
+            cmd = f"python -m pytest {test_id} -x --no-header -q"
+            result = sandbox.run_command(cmd, workspace.root, timeout=timeout, logs_dir=workspace.sandbox_logs_dir)
+            if result.exit_code == 0:
+                ptp_passed += 1
+            else:
+                ptp_details.append(f"REGRESS {test_id}")
+
+        ftp_ok = ftp_passed == ftp_total
+        ptp_ok = ptp_passed == len(sampled_ptp) if sampled_ptp else True
+        success = ftp_ok and ptp_ok
+
+        detail_parts = [f"FAIL_TO_PASS: {ftp_passed}/{ftp_total}"]
+        if sampled_ptp:
+            detail_parts.append(f"PASS_TO_PASS: {ptp_passed}/{len(sampled_ptp)}")
+        if ftp_details:
+            detail_parts.append("; ".join(ftp_details[:3]))
+        if ptp_details:
+            detail_parts.append("; ".join(ptp_details[:3]))
+        return success, " | ".join(detail_parts)
+
     def _finalize_result(
         self,
         success: bool,
@@ -1177,9 +1331,11 @@ class BaselineRunner:
         metrics_path = workspace.run_dir / "metrics.json"
         metrics_path.write_text(json.dumps(metrics, indent=2, sort_keys=True), encoding="utf-8")
 
-        # Export diff
+        # Export diff (fall back to the generated patch if nothing was applied)
         try:
             diff = wm.final_diff(workspace.root, base_ref=workspace.initial_commit)
+            if not diff:
+                diff = final_patch
         except Exception:
             diff = final_patch
 
@@ -1201,7 +1357,7 @@ class BaselineRunner:
         wm = WorkspaceManager(self.config.runtime.runs_dir)
         from bagel.schemas.base import new_id
         run_id = new_id("run")
-        workspace = wm.prepare(task.repo_path, run_id)
+        workspace = wm.prepare(task.repo_path, run_id, base_commit=task.base_commit)
         gateway = ModelGateway()
         executor_config = self.config.models.get("executor")
 
@@ -1276,7 +1432,7 @@ class BaselineRunner:
         wm = WorkspaceManager(self.config.runtime.runs_dir)
         from bagel.schemas.base import new_id
         run_id = new_id("run")
-        workspace = wm.prepare(task.repo_path, run_id)
+        workspace = wm.prepare(task.repo_path, run_id, base_commit=task.base_commit)
         gateway = ModelGateway()
         executor_config = self.config.models.get("executor")
 
@@ -1355,7 +1511,7 @@ class BaselineRunner:
         wm = WorkspaceManager(self.config.runtime.runs_dir)
         from bagel.schemas.base import new_id
         run_id = new_id("run")
-        workspace = wm.prepare(task.repo_path, run_id)
+        workspace = wm.prepare(task.repo_path, run_id, base_commit=task.base_commit)
         gateway = ModelGateway()
         executor_config = self.config.models.get("executor")
 

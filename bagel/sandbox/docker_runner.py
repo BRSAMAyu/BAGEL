@@ -22,6 +22,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from bagel.platform import build_sandbox_provenance
 from bagel.sandbox.command_runner import CommandResult, LocalSandbox, ResourceLimits
 
 
@@ -140,7 +141,13 @@ class DockerSandbox(LocalSandbox):
             network_enabled=network_enabled,
             resource_limits=resource_limits,
         )
-        return self._execute_docker(argv, cwd, timeout, logs_dir)
+        return self._execute_docker(
+            argv,
+            cwd,
+            timeout,
+            logs_dir,
+            network_enabled=network_enabled,
+        )
 
     def _execute_docker(
         self,
@@ -148,6 +155,8 @@ class DockerSandbox(LocalSandbox):
         cwd: Path,
         timeout: int,
         logs_dir: Path | None = None,
+        *,
+        network_enabled: bool = False,
     ) -> CommandResult:
         """Execute docker command with proper signal handling and output capping."""
         import time as _time
@@ -157,6 +166,13 @@ class DockerSandbox(LocalSandbox):
         if logs_dir:
             logs_dir.mkdir(parents=True, exist_ok=True)
             log_path = str(tempfile.mktemp(suffix=".log", dir=logs_dir))
+
+        base_provenance = dict(
+            backend="docker",
+            permission_profile=self.permission_profile,
+            network_enabled=network_enabled,
+            platform_info=self._platform_adapter.info.as_provenance(),
+        )
 
         try:
             proc = subprocess.Popen(
@@ -174,6 +190,12 @@ class DockerSandbox(LocalSandbox):
                 stderr="docker command not found. Is Docker installed and running?",
                 duration_ms=int((_time.monotonic() - started) * 1000),
                 log_path=log_path,
+                provenance=build_sandbox_provenance(
+                    terminal_reason="backend_unavailable",
+                    backend_available=False,
+                    backend_reason="docker_not_found",
+                    **base_provenance,
+                ),
             )
 
         try:
@@ -198,6 +220,10 @@ class DockerSandbox(LocalSandbox):
                 duration_ms=int((_time.monotonic() - started) * 1000),
                 timed_out=True,
                 log_path=log_path,
+                provenance=build_sandbox_provenance(
+                    terminal_reason="timeout",
+                    **base_provenance,
+                ),
             )
 
         stdout_str = stdout.decode("utf-8", errors="replace") if stdout else ""
@@ -220,6 +246,10 @@ class DockerSandbox(LocalSandbox):
             stderr=redacted_stderr,
             duration_ms=int((_time.monotonic() - started) * 1000),
             log_path=log_path,
+            provenance=build_sandbox_provenance(
+                terminal_reason="completed" if (proc.returncode or 0) == 0 else "nonzero_exit",
+                **base_provenance,
+            ),
         )
 
     @staticmethod

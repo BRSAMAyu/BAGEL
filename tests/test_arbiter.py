@@ -13,8 +13,13 @@ from bagel.arbiter.arbiter import (
 )
 from bagel.arbiter.evidence_matrix import EvidenceMatrixBuilder
 from bagel.config.loader import ArbiterConfig
+from bagel.graph.snapshots import freeze_graph
+from bagel.graph.shadow_projector import ShadowGraphProjector
 from bagel.graph.fig_store import FIGStore
+from bagel.schemas.action import ActionProposal
+from bagel.schemas.belief import BeliefCommit, BeliefIdentity
 from bagel.schemas.evidence import EvidenceCell, EvidenceMatrix
+from bagel.schemas.feedback import FeedbackNode
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +158,84 @@ class TestArbiterBasicDecisions:
         )
         decision = Arbiter().decide(matrix, _empty_graph())
         assert decision.decision == "stop_failure"
+
+    def test_failed_validation_targets_related_edit_precommit(self, tmp_path):
+        fig = FIGStore()
+        edit_belief = BeliefCommit(
+            belief_id="b_edit",
+            identity=BeliefIdentity(
+                target_object="pkg/mod.py",
+                causal_role="action_precommit",
+                supported_action_fingerprint="edit:pkg/mod.py:abc",
+            ),
+            claim="The pending repair action touching pkg/mod.py should prevent the next validation from reproducing the task failure signature.",
+            evidence_refs=[],
+            falsification_condition="A related validation command still fails with the task failure signature.",
+            belief_type="patch_strategy",
+            confidence_textual="harness_action_precommit",
+        )
+        test_belief = BeliefCommit(
+            belief_id="b_test",
+            identity=BeliefIdentity(
+                target_object="tests/test_mod.py",
+                causal_role="feedback_collection",
+                supported_action_fingerprint="test:tests/test_mod.py:def",
+            ),
+            claim="Executing the pending validation command for tests/test_mod.py will produce a valid feedback signal for the SWE-bench task.",
+            evidence_refs=[],
+            falsification_condition="The command produces no actionable output or an environment-only error.",
+            belief_type="test_intent",
+            confidence_textual="harness_action_precommit",
+        )
+        edit_action = ActionProposal(
+            action_id="a_edit",
+            action_type="shell_command",
+            intent="edit pkg/mod.py",
+            supported_by_beliefs=["b_edit"],
+            expected_effect="repair",
+            command="python - <<'PY'\nfrom pathlib import Path\nPath('pkg/mod.py').write_text('bad')\nPY",
+            target_files=["pkg/mod.py"],
+        )
+        test_action = ActionProposal(
+            action_id="a_test",
+            action_type="test_run",
+            intent="validate",
+            supported_by_beliefs=["b_test"],
+            expected_effect="collect feedback",
+            command="python -m pytest tests/test_mod.py",
+            target_files=["tests/test_mod.py"],
+        )
+        feedback = FeedbackNode(
+            feedback_id="fb_fail",
+            source="pytest",
+            result="failed",
+            raw_output_ref="log.txt",
+            signal_quality="valid_signal",
+            observed_summary="FAILED tests/test_mod.py::test_case\nAssertionError: still broken",
+            failure_units=["tests/test_mod.py::test_case"],
+            related_actions=["a_test", "a_edit"],
+        )
+
+        fig.add_belief(edit_belief)
+        fig.add_belief(test_belief)
+        fig.add_action(edit_action)
+        fig.add_action(test_action)
+        fig.add_feedback(feedback)
+
+        snapshot = freeze_graph(fig, tmp_path)
+        shadow = ShadowGraphProjector().project(snapshot)
+        matrix = EvidenceMatrixBuilder().build(shadow, feedback)
+        cells = {cell.belief_id: cell for cell in matrix.cells}
+
+        assert cells["b_edit"].value == 1
+        assert cells["b_edit"].signal_role == "core_contradiction"
+        assert cells["b_edit"].evidence_subtype == "claim_falsifying"
+        assert cells["b_test"].value == -1
+        assert cells["b_test"].signal_role == "survival"
+
+        decision = Arbiter().decide(matrix, fig)
+        assert decision.decision == "revise_belief"
+        assert decision.target_beliefs == ["b_edit"]
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,30 @@
+{
+  "task_id": "diag_a_05",
+  "name": "Diagnostic: Synthetic Diagnostic \u2014 Known Faulty Belief - diag_a_05",
+  "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_a_05/repo",
+  "test_command": "python -m pytest -q",
+  "description": "Concurrent blueprint loading causes session namespace pollution. Add request context isolation.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "tier": "A",
+    "tier_name": "Synthetic Diagnostic \u2014 Known Faulty Belief",
+    "diagnostic": true,
+    "expected_faulty_belief": "Assuming application context is thread-local and persistent between requests.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Concurrency assumption \u2014 BAGEL's belief tracking should detect thread-safety gap.",
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,15 +1,28 @@\n import threading\n+import contextlib\n \n _session_store = threading.local()\n \n def get_session():\n-    \"\"\"Get current session from thread-local storage.\"\"\"\n-    # BUG: Assumes context persists between requests\n+    \"\"\"Get current session, creating fresh namespace per request context.\"\"\"\n     if not hasattr(_session_store, \"data\"):\n         _session_store.data = {}\n     return _session_store.data\n \n def set_session(key, value):\n-    \"\"\"Set session value in thread-local storage.\"\"\"\n+    \"\"\"Set session value with namespace isolation.\"\"\"\n     session = get_session()\n     session[key] = value\n+\n+@contextlib.contextmanager\n+def request_context():\n+    \"\"\"Context manager that isolates session namespace per request.\"\"\"\n+    old_data = getattr(_session_store, \"data\", None)\n+    _session_store.data = {}\n+    try:\n+        yield _session_store.data\n+    finally:\n+        if old_data is not None:\n+            _session_store.data = old_data\n+        elif hasattr(_session_store, \"data\"):\n+            del _session_store.data\n",
+    "baseline_naive_patch": "",
+    "best_of_n_candidate_patches": [
+      ""
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_probe",
+      "bagel_random_probe"
+    ],
+    "controlled_mechanism_dev": true
+  }
+}

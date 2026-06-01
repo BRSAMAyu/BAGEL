@@ -10,6 +10,7 @@ from bagel.sandbox.command_runner import (
     LocalSandbox,
     ResourceLimits,
 )
+from bagel.repo.workspace import WorkspaceManager
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +229,30 @@ class TestPatchApplication:
         assert result.exit_code == 0
         assert "return 2" in (tmp_path / "target.py").read_text(encoding="utf-8")
 
+    def test_export_patch_filters_sandbox_profile_noise(self, tmp_path: Path):
+        workspace = tmp_path / "repo"
+        workspace.mkdir()
+        (workspace / "target.py").write_text("VALUE = 1\n", encoding="utf-8")
+        sandbox_dir = workspace / ".sandbox_profiles"
+        sandbox_dir.mkdir()
+        (sandbox_dir / "seatbelt.sb").write_text("(version 1)\n", encoding="utf-8")
+
+        manager = WorkspaceManager(tmp_path / "runs")
+        manager._ensure_git(workspace)
+        manager._run_git(workspace, ["add", "-A"])
+        manager._run_git(workspace, ["commit", "-m", "initial"])
+        base = manager._run_git(workspace, ["rev-parse", "HEAD"]).stdout.strip()
+
+        (workspace / "target.py").write_text("VALUE = 2\n", encoding="utf-8")
+        (sandbox_dir / "seatbelt_2.sb").write_text("(version 1)\n", encoding="utf-8")
+        manager._run_git(workspace, ["add", "-f", ".sandbox_profiles/seatbelt_2.sb"])
+        manager._run_git(workspace, ["commit", "-m", "sandbox noise plus source"])
+
+        exported = manager.export_patch(workspace, tmp_path / "final.patch", base_ref=base)
+
+        assert "target.py" in exported
+        assert ".sandbox_profiles" not in exported
+
 
 # ---------------------------------------------------------------------------
 # Environment hash
@@ -300,6 +325,18 @@ class TestIsolatedEnv:
         env = sandbox.isolated_env(tmp_path)
         assert "PYTHONPYCACHEPREFIX" in env
         assert env["http_proxy"] == "127.0.0.1:1"
+
+    def test_run_command_returns_unified_provenance(self, tmp_path: Path):
+        sandbox = LocalSandbox(permission_profile="safe_mode")
+        script = tmp_path / "_hello.py"
+        script.write_text("print('hello')\n", encoding="utf-8")
+
+        result = sandbox.run_command(f"python {script}", tmp_path, timeout=10)
+
+        assert result.provenance["backend"]
+        assert result.provenance["permission_profile"] == "safe_mode"
+        assert result.provenance["network_policy"] == "blocked_external"
+        assert result.provenance["terminal_reason"] == "completed"
 
 
 class TestApplyPatchEdgeCases:

@@ -40,6 +40,11 @@ def extract_patch(raw_output: str) -> ExtractedPatch:
     # Strategy 1: Already a valid unified diff
     if _is_valid_diff(raw_output):
         cleaned = _deduplicate_diff(raw_output.strip())
+        # If the text doesn't start with a diff header, extract just the diff portion
+        if not cleaned.startswith("diff --git") and not cleaned.startswith("---"):
+            loose = _extract_loose_diff(cleaned)
+            if loose:
+                cleaned = _deduplicate_diff(loose)
         return ExtractedPatch(cleaned, "unified_diff", 1.0)
 
     # Strategy 2: Markdown code block containing diff
@@ -145,7 +150,31 @@ def _is_valid_diff(text: str) -> bool:
     # Must have at least one + or - line (not just headers)
     has_addition = bool(re.search(r"^\+(?!\+\+ )", text, re.MULTILINE))
     has_removal = bool(re.search(r"^-(?!-- )", text, re.MULTILINE))
-    return has_addition or has_removal
+    if not (has_addition or has_removal):
+        return False
+    # Reject pure sandbox-profile diffs (no real code files)
+    lines = text.split("\n")
+    non_sandbox = [l for l in lines if ".sandbox_profiles" not in l]
+    if not non_sandbox:
+        return False
+    # Reject diffs that contain only test file changes.  Accept both git-style
+    # diffs and plain unified diffs; many controlled benchmark fixtures use the
+    # latter format ("--- a/file.py" / "+++ b/file.py").
+    has_code_file = False
+    for line in lines:
+        if line.startswith("diff --git a/"):
+            fp = line.split("diff --git a/")[-1].split()[0] if "diff --git a/" in line else ""
+            if fp and not fp.startswith("tests/") and "/tests/" not in fp:
+                has_code_file = True
+                break
+        if line.startswith(("--- a/", "+++ b/")):
+            fp = line[6:].strip().split("\t", 1)[0]
+            if fp and not fp.startswith("tests/") and "/tests/" not in fp:
+                has_code_file = True
+                break
+    if not has_code_file:
+        return False
+    return True
 
 
 def _extract_from_markdown(text: str) -> str | None:
@@ -331,6 +360,35 @@ def apply_str_replace_edits(
     return True, "\n".join(diff_lines)
 
 
+def _filter_source_file_diffs(diff_text: str) -> str:
+    """Filter diff to keep only source file changes (not test or sandbox files).
+
+    For SWE-bench tasks, the model may generate test file diffs or sandbox profile
+    diffs. We strip those out since:
+    - Test files are provided by the test_patch and shouldn't be modified by model
+    - Sandbox profile files are environment artifacts, not source code
+    """
+    if not diff_text.strip():
+        return diff_text
+
+    sections = split_diff_by_file(diff_text)
+    filtered: list[str] = []
+
+    for section in sections:
+        match = re.match(r"diff --git a/(.+?) b/", section)
+        if match:
+            file_path = match.group(1)
+            # Skip sandbox profile files
+            if ".sandbox_profiles" in file_path:
+                continue
+            # Skip test files
+            if file_path.startswith("tests/") or "/tests/" in file_path:
+                continue
+        filtered.append(section)
+
+    return "\n".join(filtered)
+
+
 def split_diff_by_file(diff_text: str) -> list[str]:
     """Split a multi-file diff into individual file diffs.
 
@@ -357,10 +415,11 @@ def split_diff_by_file(diff_text: str) -> list[str]:
 
 
 def _deduplicate_diff(diff_text: str) -> str:
-    """Remove duplicate file diffs — keep only the first occurrence of each file path.
+    """Remove duplicate file diffs and sandbox profile diffs.
 
     Models sometimes generate the same file edit multiple times, causing
-    'patch corrupted' errors from git apply.
+    'patch corrupted' errors from git apply. Also removes .sandbox_profiles/
+    diffs that come from model confusion about sandbox environment files.
     """
     sections = split_diff_by_file(diff_text)
     if not sections:
@@ -374,6 +433,12 @@ def _deduplicate_diff(diff_text: str) -> str:
         match = re.match(r"diff --git a/(.+?) b/", section)
         if match:
             file_path = match.group(1)
+            # Skip sandbox profile files
+            if ".sandbox_profiles" in file_path:
+                continue
+            # Skip test file patches — model shouldn't modify tests
+            if file_path.startswith("tests/") or "/tests/" in file_path:
+                continue
             if file_path in seen_files:
                 continue  # Skip duplicate
             seen_files.add(file_path)

@@ -80,8 +80,8 @@ def build_glm_config() -> BagelConfig:
 
     config.runtime.max_iterations = 1
     config.runtime.max_wall_time_minutes = 15
-    config.runtime.max_repair_tool_calls = 3
-    config.runtime.tool_loop_timeout_seconds = 90
+    config.runtime.max_repair_tool_calls = 1
+    config.runtime.tool_loop_timeout_seconds = 60
     config.runtime.enable_no_progress_early_stop = True
     config.runtime.max_consecutive_no_improve_iterations = 2
     config.probe.timeout_seconds = 30

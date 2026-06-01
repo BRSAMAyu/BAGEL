@@ -1,0 +1,30 @@
+{
+  "task_id": "diag_a_03",
+  "name": "Diagnostic: Synthetic Diagnostic \u2014 Known Faulty Belief - diag_a_03",
+  "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_a_03/repo",
+  "test_command": "python -m pytest -q",
+  "description": "scatter() silently produces wrong plot when passed 2D arrays instead of raising.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "tier": "A",
+    "tier_name": "Synthetic Diagnostic \u2014 Known Faulty Belief",
+    "diagnostic": true,
+    "expected_faulty_belief": "Assuming x/y data arrays are always 1-dimensional for scatter plots.",
+    "expected_bagel_advantage": "high",
+    "rationale": "Shape assumption in visualization code \u2014 BAGEL should catch before silent misrender.",
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,6 +1,9 @@\n+import numpy as np\n+\n def scatter_plot(x_data, y_data, labels=None):\n-    \"\"\"Create scatter plot data assuming 1D arrays.\"\"\"\n-    # BUG: Assumes x and y are always 1D\n-    n = len(x_data)\n-    points = [{\"x\": float(x_data[i]), \"y\": float(y_data[i])} for i in range(n)]\n+    \"\"\"Create scatter plot data handling 1D and 2D arrays.\"\"\"\n+    x_flat = np.asarray(x_data).flatten()\n+    y_flat = np.asarray(y_data).flatten()\n+    n = min(len(x_flat), len(y_flat))\n+    points = [{\"x\": float(x_flat[i]), \"y\": float(y_flat[i])} for i in range(n)]\n     return {\"type\": \"scatter\", \"points\": points}\n",
+    "baseline_naive_patch": "",
+    "best_of_n_candidate_patches": [
+      ""
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_probe",
+      "bagel_random_probe"
+    ],
+    "controlled_mechanism_dev": true
+  }
+}

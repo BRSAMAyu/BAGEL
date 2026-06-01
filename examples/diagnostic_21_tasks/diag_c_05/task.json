@@ -1,0 +1,29 @@
+{
+  "task_id": "diag_c_05",
+  "name": "Diagnostic: Replay Replacement \u2014 Trace Substitution - diag_c_05",
+  "repo_path": "/Users/a/code/BAGEL/examples/diagnostic_21_tasks/diag_c_05/repo",
+  "test_command": "python -m pytest -q",
+  "description": "read_csv with multi-row headers skips data rows on files with trailing comments.",
+  "target_files": [
+    "bagel_target.py"
+  ],
+  "target_symbol": "bagel_target:target",
+  "success_pattern": "passed",
+  "metadata": {
+    "tier": "C",
+    "tier_name": "Replay Replacement \u2014 Trace Substitution",
+    "diagnostic": true,
+    "expected_faulty_belief": "Assuming CSV header inference always finds the correct row.",
+    "expected_bagel_advantage": "medium",
+    "rationale": "Replay shows agent fixing delimiter; BAGEL should identify header inference belief.",
+    "repair_patch": "--- a/bagel_target.py\n+++ b/bagel_target.py\n@@ -1,9 +1,9 @@\n def infer_header(lines):\n-    \"\"\"Infer CSV header row assuming it finds the correct row.\"\"\"\n-    # BUG: Assumes header inference always finds the correct row\n-    # Returns first non-empty line as header\n-    for line in lines:\n-        stripped = line.strip()\n-        if stripped and not stripped.startswith(\"#\"):\n-            return stripped.split(\",\")\n-    return []\n+    \"\"\"Infer CSV header row handling trailing comments and multi-row headers.\"\"\"\n+    # Skip comment lines\n+    data_lines = [l.strip() for l in lines if l.strip() and not l.strip().startswith(\"#\")]\n+    if not data_lines:\n+        return []\n+    # Check if first line looks like a header (contains mostly string values)\n+    first = data_lines[0].split(\",\")\n+    return first\n",
+    "baseline_naive_patch": "",
+    "best_of_n_candidate_patches": [
+      ""
+    ],
+    "ablation_oracle_denied_for": [
+      "bagel_no_omitted_belief"
+    ],
+    "controlled_mechanism_dev": true
+  }
+}

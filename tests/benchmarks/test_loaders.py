@@ -144,6 +144,25 @@ def test_swebench_live_loader(tmp_path: Path) -> None:
     assert t.evaluation_spec["prediction_format"] == "model_patch"
 
 
+def test_swebench_live_loader_does_not_leak_gold_patch_targets(tmp_path: Path) -> None:
+    row = {
+        "instance_id": "requests__requests-1234",
+        "repo": "psf/requests",
+        "problem_statement": "Fix timeout handling.",
+        "patch": "diff --git a/src/leaked.py b/src/leaked.py\n",
+    }
+    jsonl = tmp_path / "swebench_live.jsonl"
+    jsonl.write_text(json.dumps(row), encoding="utf-8")
+
+    from bagel.benchmarks.loaders.swebench_live import load_swebench_live
+
+    tasks = load_swebench_live(jsonl, {})
+    assert tasks[0].target_files == []
+
+    oracle_tasks = load_swebench_live(jsonl, {"allow_gold_patch_target_files": True})
+    assert oracle_tasks[0].target_files == ["src/leaked.py"]
+
+
 def test_swebench_live_docker_image_naming() -> None:
     from bagel.benchmarks.loaders.swebench_live import _get_docker_image
 

@@ -53,6 +53,12 @@ def compute_single_run_metrics(run_dir: Path) -> dict[str, Any]:
         "wall_clock_time": stored.get("wall_clock_time", 0.0),
         "valid_probe_rate": stored.get("valid_probe_rate", 0.0),
         "noisy_probe_rate": stored.get("noisy_probe_rate", 0.0),
+        "probe_proposed_count": stored.get("probe_proposed_count", 0),
+        "probe_sanity_accepted_count": stored.get("probe_sanity_accepted_count", 0),
+        "probe_rejected_count": stored.get("probe_rejected_count", 0),
+        "probe_executed_count": stored.get("probe_executed_count", 0),
+        "probe_valid_count": stored.get("probe_valid_count", 0),
+        "probe_noisy_count": stored.get("probe_noisy_count", 0),
         "entropy_reduction": stored.get("entropy_reduction", 0.0),
         "omitted_belief_precision": stored.get("omitted_belief_precision"),
         "omitted_belief_recall": stored.get("omitted_belief_recall"),
@@ -205,6 +211,18 @@ def compute_metrics(results: list[TaskResult]) -> dict[str, float]:
         if r.metrics.get("noisy_probe_rate") is not None
     ]
     mean_noisy_probe_rate = sum(noisy_rates) / len(noisy_rates) if noisy_rates else 0.0
+    probe_count_keys = [
+        "probe_proposed_count",
+        "probe_sanity_accepted_count",
+        "probe_rejected_count",
+        "probe_executed_count",
+        "probe_valid_count",
+        "probe_noisy_count",
+    ]
+    probe_count_means = {
+        f"{key}_mean": sum(float(r.metrics.get(key, 0) or 0) for r in results) / total
+        for key in probe_count_keys
+    }
 
     # Entropy reduction
     entropy_vals = [
@@ -276,6 +294,7 @@ def compute_metrics(results: list[TaskResult]) -> dict[str, float]:
         "wall_clock_time_mean": mean_wall_time,
         "valid_probe_rate_mean": mean_valid_probe_rate,
         "noisy_probe_rate_mean": mean_noisy_probe_rate,
+        **probe_count_means,
         "entropy_reduction_mean": mean_entropy_reduction,
         "interventional_feedback_shift_mean": sum(ifs_vals) / total,
         "feedback_tvd_mean": sum(tvd_vals) / total,
@@ -346,6 +365,12 @@ def summarize_results(results: list[TaskResult]) -> list[dict]:
                 "wall_clock_time": result.metrics.get("wall_clock_time", 0.0),
                 "valid_probe_rate": result.metrics.get("valid_probe_rate", 0.0),
                 "noisy_probe_rate": result.metrics.get("noisy_probe_rate", 0.0),
+                "probe_proposed_count": result.metrics.get("probe_proposed_count", 0),
+                "probe_sanity_accepted_count": result.metrics.get("probe_sanity_accepted_count", 0),
+                "probe_rejected_count": result.metrics.get("probe_rejected_count", 0),
+                "probe_executed_count": result.metrics.get("probe_executed_count", 0),
+                "probe_valid_count": result.metrics.get("probe_valid_count", 0),
+                "probe_noisy_count": result.metrics.get("probe_noisy_count", 0),
                 "entropy_reduction": result.metrics.get("entropy_reduction", 0.0),
                 "omitted_belief_precision": result.metrics.get("omitted_belief_precision"),
                 "omitted_belief_recall": result.metrics.get("omitted_belief_recall"),
@@ -538,6 +563,12 @@ def _empty_aggregate_metrics() -> dict[str, float]:
         "wall_clock_time_mean": 0.0,
         "valid_probe_rate_mean": 0.0,
         "noisy_probe_rate_mean": 0.0,
+        "probe_proposed_count_mean": 0.0,
+        "probe_sanity_accepted_count_mean": 0.0,
+        "probe_rejected_count_mean": 0.0,
+        "probe_executed_count_mean": 0.0,
+        "probe_valid_count_mean": 0.0,
+        "probe_noisy_count_mean": 0.0,
         "entropy_reduction_mean": 0.0,
         "interventional_feedback_shift_mean": 0.0,
         "feedback_tvd_mean": 0.0,

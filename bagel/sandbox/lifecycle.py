@@ -198,6 +198,46 @@ def has_windows_restricted_token() -> bool:
         return False
 
 
+def available_local_sandbox_backends() -> dict[str, bool]:
+    """Return local sandbox backend availability map for the current host."""
+    return {
+        "local": True,
+        "seatbelt": has_seatbelt(),
+        "windows_restricted_token": has_windows_restricted_token(),
+        "bubblewrap": bool(shutil.which("bwrap")),
+    }
+
+
+def resolve_local_sandbox_backend(
+    *,
+    required_backend: str | None = None,
+    fail_closed: bool = False,
+) -> tuple[str, bool, str]:
+    """Resolve backend with optional fail-closed enforcement.
+
+    Returns ``(backend, available, reason)``.
+    """
+    backend_map = available_local_sandbox_backends()
+    preferred = preferred_local_sandbox_type()
+
+    if required_backend is None:
+        return preferred, True, "auto"
+
+    if required_backend not in backend_map:
+        reason = f"unknown sandbox backend: {required_backend}"
+        if fail_closed:
+            raise ValueError(reason)
+        return preferred, False, reason
+
+    if backend_map[required_backend]:
+        return required_backend, True, "required_backend"
+
+    reason = f"required sandbox backend unavailable: {required_backend}"
+    if fail_closed:
+        raise RuntimeError(reason)
+    return preferred, False, reason
+
+
 def preferred_local_sandbox_type() -> str:
     """Return the strongest local sandbox backend available on this platform."""
     system = platform.system()

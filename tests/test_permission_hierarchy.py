@@ -329,9 +329,9 @@ class TestToolRegistry:
         registry.register(WriteTool())
         assert registry.is_read_only("str_replace") is False
 
-    def test_unknown_tool_treated_as_read_only(self):
+    def test_unknown_tool_treated_as_write_capable(self):
         registry = ToolRegistry()
-        assert registry.is_read_only("unknown_tool") is True
+        assert registry.is_read_only("unknown_tool") is False
 
     def test_check_permissions_delegates_to_tool(self):
         registry = ToolRegistry()
